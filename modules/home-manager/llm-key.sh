@@ -7,7 +7,7 @@
 
 pi_base=op://oqpoo4svevbobqjgyniixhmqca/llm-api-keys/pi
 generic_base=op://oqpoo4svevbobqjgyniixhmqca/llm-api-keys/generic
-items=(openrouter-main zai openrouter-sidecar artificialanalysis)
+items=(openrouter-main zai openrouter-sidecar artificialanalysis opper)
 account_file="${XDG_CONFIG_HOME:-$HOME/.config}/llm/1password-account"
 log_file="${XDG_STATE_HOME:-$HOME/.local/state}/llm-key.log"
 
@@ -80,7 +80,7 @@ case "${1:-}" in
   *)
     name="$1"
     case "$name" in
-      openrouter-main | zai | openrouter-sidecar) ref="$pi_base/$name" ;;
+      openrouter-main | zai | openrouter-sidecar | opper) ref="$pi_base/$name" ;;
       artificialanalysis) ref="$generic_base/artificialanalysis" ;;
       *) die "unknown secret name: $name (try: llm-key --names)" ;;
     esac

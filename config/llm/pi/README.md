@@ -21,6 +21,7 @@ Custom extensions and configuration for [pi](https://github.com/badlogic/pi-mono
 | **permission-gate** | Confirmation dialog for tool calls with LLM-generated safety verdicts and auto-classify |
 | **policy-guard** | Refuses a tool call that breaks a project's policy: one question per clause in a policy file at `~/notes/llm/<project>/.agents/policy.json`, each clause carrying its own criteria and threshold where it sets them, and a refusal naming the clause; an edit-like or shell call naming the policy file is refused whatever the session was granted; `/guard` grants host work for a session, a `policy` tool reports the rules and this session's verdicts, and the rules are in context from the first turn |
 | **review-gate** | The `review` tool and `/review-gate`: dispatch the reviewer and record the tree, message and classifier verdict a staged commit is checked against; a path-scoped round records nothing |
+| **router** | `/router`: pick a route across the configured LLM routers in a ranked, searchable dialog, applying it to the session; a source may register its own pi provider |
 | **sandbox-bash** | Read-only Seatbelt shell -- `bash_readonly` in the main session, `bash` replaced in agents that opt in |
 | **sidecar** | `/sidecar-models` command -- pick models for sidecar roles (explain, draft, vision) |
 | **stats** | Live throughput readouts in the footer, per-message annotations, `/stats` totals |

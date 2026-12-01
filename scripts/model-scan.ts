@@ -27,7 +27,7 @@
  */
 
 import { execFileSync, execSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -43,6 +43,11 @@ import {
   writeCache,
   type ZdrCatalog,
 } from "../config/llm/pi/extensions/shared/or-catalog";
+import {
+  loadSessionWorkload,
+  type SessionWorkload,
+  WORKLOAD_WINDOW_MS,
+} from "../config/llm/pi/extensions/shared/session-workload";
 import { type CliSpec, scriptCli } from "../config/shared/cli";
 
 // ── ANSI helpers ──
@@ -417,109 +422,6 @@ function optPrice(p: string | undefined): number {
 }
 
 // ── Real-workload pricing (your pi sessions, last 30d) ──
-
-const SESSIONS_DIR = join(homedir(), ".pi", "agent", "sessions");
-const WORKLOAD_WINDOW_MS = 1000 * 60 * 60 * 24 * 30;
-
-interface SessionWorkload {
-  input: number; // uncached prompt tokens
-  cacheRead: number;
-  cacheWrite: number;
-  output: number;
-  reqs: number;
-  recordedCost: number;
-  coverMs: number; // span between first and last counted message
-  byModel: Map<string, { reqs: number; cost: number }>; // recorded spend per model id
-}
-
-/** Aggregate token volumes actually served across all pi session files in the
- * window. Per-message cost totals ride along as the real-spend baseline. */
-function loadSessionWorkload(): SessionWorkload | null {
-  const cutoff = Date.now() - WORKLOAD_WINDOW_MS;
-  let projDirs: string[];
-  try {
-    projDirs = readdirSync(SESSIONS_DIR, { withFileTypes: true })
-      .filter((d) => d.isDirectory())
-      .map((d) => join(SESSIONS_DIR, d.name));
-  } catch {
-    return null;
-  }
-  const agg = {
-    input: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    output: 0,
-    reqs: 0,
-    recordedCost: 0,
-    coverMs: 0,
-    byModel: new Map<string, { reqs: number; cost: number }>(),
-  };
-  let minTs = Infinity;
-  let maxTs = 0;
-  for (const dir of projDirs) {
-    let files: string[] = [];
-    try {
-      files = readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
-    } catch {
-      // unreadable dir — skip
-    }
-    for (const f of files) {
-      const p = join(dir, f);
-      let lines: string[] = [];
-      try {
-        if (statSync(p).mtimeMs < cutoff) continue;
-        lines = readFileSync(p, "utf-8").split("\n");
-      } catch {
-        continue;
-      }
-      for (const line of lines) {
-        if (!line.includes('"usage"')) continue;
-        let e: {
-          type?: string;
-          timestamp?: string;
-          message?: {
-            role?: string;
-            model?: string;
-            usage?: {
-              input?: number;
-              output?: number;
-              cacheRead?: number;
-              cacheWrite?: number;
-              totalTokens?: number;
-              cost?: { total?: number };
-            };
-          };
-        };
-        try {
-          e = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        const u = e.message?.role === "assistant" ? e.message?.usage : undefined;
-        if (!u?.totalTokens) continue;
-        agg.input += u.input ?? 0;
-        agg.output += u.output ?? 0;
-        agg.cacheRead += u.cacheRead ?? 0;
-        agg.cacheWrite += u.cacheWrite ?? 0;
-        agg.reqs++;
-        agg.recordedCost += u.cost?.total ?? 0;
-        const mid = e.message?.model ?? "?";
-        const bm = agg.byModel.get(mid) ?? { reqs: 0, cost: 0 };
-        bm.reqs++;
-        bm.cost += u.cost?.total ?? 0;
-        agg.byModel.set(mid, bm);
-        const ts = e.timestamp ? Date.parse(e.timestamp) : NaN;
-        if (Number.isFinite(ts)) {
-          if (ts < minTs) minTs = ts;
-          if (ts > maxTs) maxTs = ts;
-        }
-      }
-    }
-  }
-  if (agg.reqs === 0) return null;
-  agg.coverMs = Number.isFinite(minTs) && maxTs > minTs ? maxTs - minTs : WORKLOAD_WINDOW_MS;
-  return agg;
-}
 
 /** Your 30d pi workload priced at one endpoint's listed rates. Cache read
  * falls back to the input rate when unlisted; cache write likewise. NaN when

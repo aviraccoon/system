@@ -1,0 +1,205 @@
+/**
+ * One route as the `/router` surface reads it, whatever router it came from.
+ *
+ * `model` is the checkpoint (not the route id), so rows from different routers
+ * can be grouped and compared without comparing two snapshots of the same
+ * family by accident. `source` is the router that serves it: a merged list has
+ * to say where a row came from, and a pinned id has to be callable as-is.
+ */
+
+import { costForMix, type MixShares } from "./session-workload";
+import { type Column, formatRow } from "./table";
+
+export interface Route {
+  /** What the router is called with: the pin. */
+  id: string;
+  /** Checkpoint this route serves, router-independent. */
+  model: string;
+  /** Router that serves it (`opper`, `openrouter`). */
+  source: string;
+  /** Host serving the model, as a person reads it. */
+  provider: string;
+  country?: string;
+  quant?: string;
+  /** Onward access: `none` when the catalogue records that no subprocessor
+   * reads content, `unknown` when it was never recorded, `reads` when one may. */
+  subprocessors: "none" | "unknown" | "reads";
+  inputPerM: number;
+  outputPerM: number;
+  /** Undefined when the route lists no cache tier; that is not a free tier. */
+  cacheReadPerM?: number;
+  /** Measured by the router on its own traffic, not by the caller. */
+  tokensPerSecond?: number;
+  /** Service tier (`flex`, `priority`, `batch`, `economy`); absent is standard. */
+  tier?: string;
+  /** Undiscounted rates while a campaign applies; undefined when there is none. */
+  listInputPerM?: number;
+  listOutputPerM?: number;
+  discountPercent?: number;
+  /** When the campaign ends, so a ranking can say how long it holds. */
+  discountEndsAt?: string;
+  /** Recurring window summary ("50% 22:00-06:00 Europe/Berlin"); a note, never scored. */
+  priceNote?: string;
+}
+
+function formatPrice(perMillion: number): string {
+  return `$${perMillion.toFixed(3)}`;
+}
+
+/** A price cell is `$`, the dollars and three decimals: six characters up to
+ * `$9.999`, eight at `$999.999`. An absent rate sits right-aligned in its
+ * six-character slot, under the decimals of a real price. */
+function priceCell(perMillion?: number): string {
+  return perMillion === undefined ? "-".padStart(6) : formatPrice(perMillion);
+}
+
+function monthDay(iso: string): string {
+  return Number.isFinite(Date.parse(iso)) ? iso.slice(5, 10) : iso;
+}
+
+/** One row, one line. `-` in the cache column means the route lists no cache
+ * tier, which is not a free tier; a zero rate prints as `$0.000` because it is a
+ * real price. The onward column distinguishes a recorded no-subprocessor answer
+ * (`-`) from one that was never recorded (`sub?`) and one that may read content
+ * (`sub!`); a campaign carries its list rates and end date so the discount can
+ * be judged. The id column is free-width and a campaign wider than its column
+ * pushes the row rather than losing its end date; the rate cell is 20 characters
+ * by construction (three one-digit rates and two slashes) and a two- or
+ * three-digit rate pushes the row rather than being cut. Every other column pads,
+ * so an absent value cannot shift the row. */
+export function formatRoute(route: Route): string {
+  const cache = priceCell(route.cacheReadPerM);
+  const campaign =
+    route.discountPercent === undefined
+      ? ""
+      : [
+          `-${route.discountPercent}%`,
+          route.listInputPerM === undefined || route.listOutputPerM === undefined
+            ? ""
+            : `list ${formatPrice(route.listInputPerM)}/${formatPrice(route.listOutputPerM)}`,
+          route.discountEndsAt === undefined ? "" : `until ${monthDay(route.discountEndsAt)}`,
+        ]
+          .filter((part) => part !== "")
+          .join(" ");
+  const onward = route.subprocessors === "none" ? "-" : route.subprocessors === "unknown" ? "sub?" : "sub!";
+  const note = route.priceNote === undefined ? "" : `  (${route.priceNote})`;
+  return formatRow(
+    [
+      route.source,
+      route.provider,
+      route.country ?? "--",
+      route.quant ?? "?",
+      route.tier ?? "",
+      `${priceCell(route.inputPerM)}/${priceCell(route.outputPerM)}/${cache}`,
+      campaign,
+      onward,
+      route.id + note,
+    ],
+    COLUMNS,
+  );
+}
+
+const COLUMNS: readonly Column[] = [
+  { width: 10 },
+  { width: 20 },
+  { width: 3 },
+  { width: 5, truncate: true },
+  { width: 8 },
+  {},
+  { width: 10 },
+  { width: 4 },
+  {},
+];
+
+/** Cheapest input first. A route that is on record as having no subprocessor read
+ * wins a price tie over one whose stance was never recorded, so an unanswered
+ * question never wins by default. Ties then break on id, so two runs over the
+ * same data print the same list. */
+export function sortRoutes(routes: Route[]): Route[] {
+  const onward = { none: 0, unknown: 1, reads: 2 } as const;
+  return [...routes].sort(
+    (a, b) =>
+      a.inputPerM - b.inputPerM || onward[a.subprocessors] - onward[b.subprocessors] || a.id.localeCompare(b.id),
+  );
+}
+
+export interface ScoreWeights {
+  price: number;
+  speed: number;
+}
+
+/** Cost is the axis that compounds and speed is the one that costs wall clock;
+ * equal-ish weight is the starting point, and the sort key is visible so it can
+ * be argued with. */
+export const DEFAULT_WEIGHTS: ScoreWeights = { price: 0.55, speed: 0.45 };
+
+export interface ScoredRoute {
+  route: Route;
+  score: number;
+  /** Price ratio against the cheapest priced route: 1 for the cheapest or a free
+   * row. A route with no positive price anywhere in the set scores 0. */
+  priceRatio: number;
+}
+
+/**
+ * Rank by a weighted harmonic mean of two ratio-normalized axes: the cost of a
+ * million tokens at the caller's mix (output price when no mix is known) and
+ * measured throughput.
+ *
+ * The harmonic mean is the point, not a detail: among routes that have a price
+ * and a measured throughput, one that is cheaper and no slower always ranks
+ * higher, and the two axes trade off inside the mean. Ratios are against the
+ * best candidate in the set, so no threshold is enshrined and the same list
+ * always yields the same order.
+ *
+ * Price is the cost of a million tokens at the caller's mix when shares are
+ * given, and the output price otherwise. Input and cache rates are on the row
+ * regardless, because a route with no cache tier bills cached tokens at its
+ * input rate, which is what makes the mix matter.
+ *
+ * A route with no measured throughput scores 0 on the speed axis rather than the
+ * slowest measured one: any positive ratio would let an unmeasured host win on
+ * price. When no route in the set is measured, speed cannot separate them, so the
+ * order falls back to the price axis alone.
+ */
+export function rankRoutes(
+  routes: Route[],
+  weights: ScoreWeights = DEFAULT_WEIGHTS,
+  shares?: MixShares,
+): ScoredRoute[] {
+  if (routes.length === 0) return [];
+  const priceAxis = (route: Route): number => (shares ? costForMix(route, shares) : route.outputPerM);
+  // A free route is free; it must not normalize every other route to zero, so
+  // the ratio is taken against the cheapest positive price and a zero takes 1.
+  const priced = routes.map(priceAxis).filter((price) => Number.isFinite(price) && price > 0);
+  const cheapest = priced.length > 0 ? Math.min(...priced) : undefined;
+  const measured = routes
+    .map((route) => route.tokensPerSecond)
+    .filter((tps): tps is number => tps !== undefined && tps > 0);
+  const fastest = measured.length > 0 ? Math.max(...measured) : undefined;
+
+  const scored = routes.map((route): ScoredRoute => {
+    const pricePerM = priceAxis(route);
+    const priceRatio = pricePerM === 0 ? 1 : cheapest !== undefined ? cheapest / pricePerM : 0;
+    const speed = route.tokensPerSecond;
+    const speedRatio = fastest !== undefined && speed !== undefined && speed > 0 ? speed / fastest : 0;
+    const denominator = weights.price / (priceRatio || Number.EPSILON) + weights.speed / (speedRatio || Number.EPSILON);
+    const score =
+      fastest === undefined ? priceRatio : denominator > 0 ? (weights.price + weights.speed) / denominator : 0;
+    return { route, score, priceRatio };
+  });
+
+  return scored.sort((a, b) => b.score - a.score || a.route.id.localeCompare(b.route.id));
+}
+
+/** What pi's `models` entry needs. Structural, so a source module can produce it
+ * without importing pi. */
+export interface PiModel {
+  id: string;
+  name: string;
+  reasoning: boolean;
+  input: ("text" | "image")[];
+  cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
+  contextWindow: number;
+  maxTokens: number;
+}

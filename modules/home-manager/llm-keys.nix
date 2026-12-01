@@ -21,7 +21,7 @@ let
     key=${llm-key}/bin/llm-key
 
     # every advertised name resolves
-    [ "$("$key" --names)" = "$(printf 'openrouter-main\nzai\nopenrouter-sidecar\nartificialanalysis')" ]
+    [ "$("$key" --names)" = "$(printf 'openrouter-main\nzai\nopenrouter-sidecar\nartificialanalysis\nopper')" ]
     for name in $("$key" --names); do
       FAKE_VALUE=sk "$key" "$name" >/dev/null
     done
@@ -33,11 +33,13 @@ let
     FAKE_VALUE=sk-zai "$key" zai >value.txt
     FAKE_VALUE=sk-sidecar "$key" openrouter-sidecar >value.txt
     FAKE_VALUE=sk-aa "$key" artificialanalysis >value.txt
+    FAKE_VALUE=sk-opper "$key" opper >value.txt
     FAKE_VALUE=sk-ref "$key" 'op://vault/item/field' >value.txt
     grep -q 'read op://.*/llm-api-keys/pi/openrouter-main' "$OP_LOG"
     grep -q 'read op://.*/llm-api-keys/pi/zai' "$OP_LOG"
     grep -q 'read op://.*/llm-api-keys/pi/openrouter-sidecar' "$OP_LOG"
     grep -q 'read op://.*/llm-api-keys/generic/artificialanalysis' "$OP_LOG"
+    grep -q 'read op://.*/llm-api-keys/pi/opper' "$OP_LOG"
     grep -q 'read op://vault/item/field' "$OP_LOG"
     # no account flag by default
     if grep -q -- '--account' "$OP_LOG"; then echo "account flag passed by default"; exit 1; fi

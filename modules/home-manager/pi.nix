@@ -44,6 +44,11 @@ let
         type = "api_key";
         key = "!llm-key zai";
       };
+      # Opper gateway (EU routes)
+      opper = {
+        type = "api_key";
+        key = "!llm-key opper";
+      };
     }
   );
 
