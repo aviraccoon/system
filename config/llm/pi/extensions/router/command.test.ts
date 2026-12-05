@@ -11,7 +11,6 @@ function route(overrides: Partial<Route> = {}): Route {
     provider: "Host",
     country: "DE",
     quant: "fp8",
-    subprocessors: "none",
     inputPerM: 0.2,
     outputPerM: 0.6,
     cacheReadPerM: 0.005,

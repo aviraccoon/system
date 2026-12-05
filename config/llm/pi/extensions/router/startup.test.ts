@@ -1,18 +1,26 @@
 import { describe, expect, test } from "bun:test";
+import type { ModelHandling } from "../shared/model-tags";
 import type { Route } from "../shared/route-catalog";
 import { bestRouteForModel, pickAtStartup, routesForModel, type StartupPick, shouldPickOnStart } from "./startup";
 
 function route(overrides: Partial<Route> = {}): Route {
   return {
-    id: "acme/model-x-1017",
-    model: "model-x-1017",
+    id: "acme/model-alpha",
+    model: "model-alpha",
     source: "acme",
     provider: "Acme",
-    subprocessors: "none",
     inputPerM: 0.2,
     outputPerM: 0.6,
     cacheReadPerM: 0.005,
     tokensPerSecond: 100,
+    handling: {
+      inferenceLocation: "EU",
+      trainsOnPrompts: false,
+      retainsPrompts: false,
+      moderation: "off",
+      subprocessors: "none",
+      thirdParty: "none",
+    },
     ...overrides,
   };
 }
@@ -29,16 +37,16 @@ describe("shouldPickOnStart", () => {
 
 describe("routesForModel", () => {
   const routes = [
-    route({ id: "host/model-x-1017", source: "a" }),
-    route({ id: "vendor/model-x-1017", model: "model-x-1017", source: "b" }),
+    route({ id: "host/model-alpha", source: "a" }),
+    route({ id: "vendor/model-alpha", model: "model-alpha", source: "b" }),
     route({ id: "other", model: "other-model", source: "c" }),
   ];
 
   test("matches a route id, a bare checkpoint, and a vendor-prefixed id", () => {
     // A bare checkpoint or a prefixed id both name every route serving it.
     expect(routesForModel(routes, "other").map((r) => r.source)).toEqual(["c"]);
-    expect(routesForModel(routes, "model-x-1017").map((r) => r.source)).toEqual(["a", "b"]);
-    expect(routesForModel(routes, "openrouter/model-x-1017").map((r) => r.source)).toEqual(["a", "b"]);
+    expect(routesForModel(routes, "model-alpha").map((r) => r.source)).toEqual(["a", "b"]);
+    expect(routesForModel(routes, "gateway/model-alpha").map((r) => r.source)).toEqual(["a", "b"]);
   });
 
   test("an unrelated model matches nothing", () => {
@@ -47,17 +55,27 @@ describe("routesForModel", () => {
 });
 
 describe("bestRouteForModel", () => {
+  const retained: ModelHandling = {
+    trainsOnPrompts: false,
+    retainsPrompts: true,
+    moderation: "off",
+    subprocessors: "none",
+    thirdParty: "none",
+  };
+  const unrecorded: ModelHandling = { ...retained, retainsPrompts: false, subprocessors: "unrecorded" };
+  const reading: ModelHandling = { ...retained, retainsPrompts: false, thirdParty: "reads" };
+
   test("picks the top-ranked route for that checkpoint", () => {
     const routes = [
       route({ id: "slow", source: "a", tokensPerSecond: 5 }),
       route({ id: "fast", source: "b", tokensPerSecond: 500 }),
       route({ id: "unrelated", model: "other-model", source: "c", tokensPerSecond: 9_000 }),
     ];
-    expect(bestRouteForModel(routes, "model-x-1017", undefined)?.id).toBe("fast");
+    expect(bestRouteForModel(routes, "model-alpha", undefined)?.id).toBe("fast");
   });
 
   test("no route for the checkpoint yields nothing", () => {
-    expect(bestRouteForModel([route()], "openrouter/unknown-model")).toBeUndefined();
+    expect(bestRouteForModel([route()], "gateway/unknown-model")).toBeUndefined();
   });
 
   test("a cheaper flex row never becomes the session default", () => {
@@ -65,7 +83,28 @@ describe("bestRouteForModel", () => {
       route({ id: "flex", source: "a", tier: "flex", outputPerM: 0.01, tokensPerSecond: 500 }),
       route({ id: "standard", source: "b", outputPerM: 1, tokensPerSecond: 100 }),
     ];
-    expect(bestRouteForModel(routes, "model-x-1017")?.id).toBe("standard");
+    expect(bestRouteForModel(routes, "model-alpha")?.id).toBe("standard");
+  });
+
+  test("a faster route whose host records retention is never picked automatically", () => {
+    const routes = [
+      route({ id: "quick", source: "a", tokensPerSecond: 900, handling: retained }),
+      route({ id: "slow", source: "b", tokensPerSecond: 10 }),
+    ];
+    expect(bestRouteForModel(routes, "model-alpha")?.id).toBe("slow");
+  });
+
+  test("an unrecorded host is not picked automatically", () => {
+    const routes = [
+      route({ id: "unknown", source: "a", tokensPerSecond: 900, handling: unrecorded }),
+      route({ id: "known", source: "b", tokensPerSecond: 10 }),
+    ];
+    expect(bestRouteForModel(routes, "model-alpha")?.id).toBe("known");
+  });
+
+  test("when nothing is zdr there is no automatic pick", () => {
+    const routes = [route({ id: "only", handling: reading })];
+    expect(bestRouteForModel(routes, "model-alpha")).toBeUndefined();
   });
 });
 
@@ -83,12 +122,12 @@ describe("pickAtStartup", () => {
         reads++;
         return true;
       },
-      current: { id: "model-x-1017", provider: "openrouter" },
+      current: { id: "model-alpha", provider: "gateway" },
       fetchRoutes: async () => {
         fetches++;
         return fetchOverride
           ? fetchOverride()
-          : [route({ id: "host/model-x-1017", source: "host", tokensPerSecond: 100 })];
+          : [route({ id: "host/model-alpha", source: "host", tokensPerSecond: 100 })];
       },
       cachedRoutes: () => undefined,
       apply: async (candidate) => {
@@ -110,9 +149,9 @@ describe("pickAtStartup", () => {
 
   test("applies the fresh pick and says which source it came from", async () => {
     const { pick, applied, events } = picker();
-    expect((await pickAtStartup(pick))?.id).toBe("host/model-x-1017");
-    expect(applied).toEqual(["host/model-x-1017"]);
-    expect(events).toEqual(["status:router: fetching routes", "status:off", "router: host/model-x-1017 (fresh)"]);
+    expect((await pickAtStartup(pick))?.id).toBe("host/model-alpha");
+    expect(applied).toEqual(["host/model-alpha"]);
+    expect(events).toEqual(["status:router: fetching routes", "status:off", "router: host/model-alpha (fresh)"]);
   });
 
   test("a failed fetch falls back to the cache without fetching again", async () => {
@@ -120,20 +159,20 @@ describe("pickAtStartup", () => {
       fetchRoutes: async () => {
         throw new Error("timed out");
       },
-      cachedRoutes: () => [route({ id: "host/model-x-1017", source: "host" })],
+      cachedRoutes: () => [route({ id: "host/model-alpha", source: "host" })],
     });
-    expect((await pickAtStartup(pick))?.id).toBe("host/model-x-1017");
+    expect((await pickAtStartup(pick))?.id).toBe("host/model-alpha");
     expect(fetches()).toBe(1);
-    expect(events).toContain("router: host/model-x-1017 (cached)");
+    expect(events).toContain("router: host/model-alpha (cached)");
   });
 
   test("an empty fresh result also reads the cache", async () => {
     const { pick, events } = picker({
       fetchRoutes: async () => [],
-      cachedRoutes: () => [route({ id: "host/model-x-1017", source: "host" })],
+      cachedRoutes: () => [route({ id: "host/model-alpha", source: "host" })],
     });
     expect(await pickAtStartup(pick)).toBeDefined();
-    expect(events).toContain("router: host/model-x-1017 (cached)");
+    expect(events).toContain("router: host/model-alpha (cached)");
   });
 
   test("nothing fresh and nothing cached leaves the model alone", async () => {
@@ -145,23 +184,23 @@ describe("pickAtStartup", () => {
 
   test("a route already active on its own provider is left alone", async () => {
     const { pick, applied, events } = picker({
-      current: { id: "host/model-x-1017", provider: "host" },
+      current: { id: "host/model-alpha", provider: "host" },
     });
     expect(await pickAtStartup(pick)).toBeUndefined();
     expect(applied).toEqual([]);
-    expect(events).not.toContain("router: host/model-x-1017 (fresh)");
+    expect(events).not.toContain("router: host/model-alpha (fresh)");
   });
 
   test("the same id on another provider still switches", async () => {
-    const { pick, applied } = picker({ current: { id: "host/model-x-1017", provider: "openrouter" } });
+    const { pick, applied } = picker({ current: { id: "host/model-alpha", provider: "gateway" } });
     expect(await pickAtStartup(pick)).toBeDefined();
-    expect(applied).toEqual(["host/model-x-1017"]);
+    expect(applied).toEqual(["host/model-alpha"]);
   });
 
   test("a refused switch warns instead of failing the session", async () => {
     const { pick, events } = picker({ apply: async () => false });
     expect(await pickAtStartup(pick)).toBeUndefined();
-    expect(events).toContain("router: could not switch to host/model-x-1017");
+    expect(events).toContain("router: could not switch to host/model-alpha");
   });
 
   test("a continued session or a non-interactive mode fetches nothing", async () => {

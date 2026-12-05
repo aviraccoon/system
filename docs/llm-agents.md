@@ -49,7 +49,7 @@ Custom pi extensions follow a pattern: augment the agent with context and guardr
 
 **Context injection** -- agents-loader discovers AGENTS.md files from touched directories; journal extension injects notes and instructions; at-mentions inlines file contents on `@path` references.
 
-**Guardrails** -- permission-gate intercepts tool calls with a confirmation dialog showing colored diffs, sidecar-generated verdicts (SAFE/RISKY/DANGEROUS), and session-allow rules with shell escalation detection. model-policy enforces per-project model requirements based on provider tags (e.g., local/ZDR only for sensitive projects).
+**Guardrails** -- permission-gate intercepts tool calls with a confirmation dialog showing colored diffs, sidecar-generated verdicts (SAFE/RISKY/DANGEROUS), and session-allow rules with shell escalation detection. model-policy enforces model requirements over tags derived from a model's recorded handling, with a `zdr`/local baseline every project inherits (a project can state a tighter rule, e.g. `required: ["zdr"], anyOf: ["eu"]`).
 
 **Augmentation** -- LSP extension runs diagnostics after every edit/write so the agent sees type errors immediately; draft-suggestion predicts the next user message as ghost text; web-search provides web search and web_fetch (structured-feed fast path + headless browser rendering); vision routes image reads to a capable sidecar when the main model is text-only; stats provides live throughput readouts and per-message annotations.
 

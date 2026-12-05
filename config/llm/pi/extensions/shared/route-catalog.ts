@@ -7,6 +7,7 @@
  * to say where a row came from, and a pinned id has to be callable as-is.
  */
 
+import type { ModelHandling } from "./model-tags";
 import { costForMix, type MixShares } from "./session-workload";
 import { type Column, formatRow } from "./table";
 
@@ -21,9 +22,6 @@ export interface Route {
   provider: string;
   country?: string;
   quant?: string;
-  /** Onward access: `none` when the catalogue records that no subprocessor
-   * reads content, `unknown` when it was never recorded, `reads` when one may. */
-  subprocessors: "none" | "unknown" | "reads";
   inputPerM: number;
   outputPerM: number;
   /** Undefined when the route lists no cache tier; that is not a free tier. */
@@ -40,6 +38,17 @@ export interface Route {
   discountEndsAt?: string;
   /** Recurring window summary ("50% 22:00-06:00 Europe/Berlin"); a note, never scored. */
   priceNote?: string;
+  /** What this route's host records, so a policy and a row read the same facts. */
+  handling?: ModelHandling;
+}
+
+/** Can something other than the host you are naming read what you send? This is
+ * separate from where inference runs, so an EU host can still hand content on. */
+export function onwardFrom(handling: ModelHandling | undefined): "none" | "unknown" | "reads" {
+  const fields = [handling?.subprocessors, handling?.thirdParty];
+  if (fields.includes("reads")) return "reads";
+  if (fields.includes(undefined) || fields.includes("unrecorded")) return "unknown";
+  return "none";
 }
 
 function formatPrice(perMillion: number): string {
@@ -81,7 +90,8 @@ export function formatRoute(route: Route): string {
         ]
           .filter((part) => part !== "")
           .join(" ");
-  const onward = route.subprocessors === "none" ? "-" : route.subprocessors === "unknown" ? "sub?" : "sub!";
+  const access = onwardFrom(route.handling);
+  const onward = access === "none" ? "-" : access === "unknown" ? "sub?" : "sub!";
   const note = route.priceNote === undefined ? "" : `  (${route.priceNote})`;
   return formatRow(
     [
@@ -116,10 +126,12 @@ const COLUMNS: readonly Column[] = [
  * question never wins by default. Ties then break on id, so two runs over the
  * same data print the same list. */
 export function sortRoutes(routes: Route[]): Route[] {
-  const onward = { none: 0, unknown: 1, reads: 2 } as const;
+  const rank = { none: 0, unknown: 1, reads: 2 } as const;
   return [...routes].sort(
     (a, b) =>
-      a.inputPerM - b.inputPerM || onward[a.subprocessors] - onward[b.subprocessors] || a.id.localeCompare(b.id),
+      a.inputPerM - b.inputPerM ||
+      rank[onwardFrom(a.handling)] - rank[onwardFrom(b.handling)] ||
+      a.id.localeCompare(b.id),
   );
 }
 
@@ -202,4 +214,8 @@ export interface PiModel {
   cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
   contextWindow: number;
   maxTokens: number;
+  /** Where this route runs and what its host records, carried onto the model so
+   * a policy reads one endpoint instead of its vendor. Absent when the
+   * catalogue publishes no handling data. */
+  handling?: ModelHandling;
 }

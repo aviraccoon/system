@@ -10,8 +10,8 @@
  * against the approximation passes for reasons that do not hold in a session. `modelContexts` is what
  * lets a test assert what the model actually saw.
  *
- * Isolation is per instance, with one exception named below (pi's theme singleton), because a
- * shared-process test runner makes every other global a leak between files:
+ * Isolation is per instance, with two exceptions named below (pi's theme singleton and the agent-dir
+ * variable), because a shared-process test runner makes every other global a leak between files:
  *
  * - The session gets its own temp `agentDir`, cwd and credential store, so its `auth.json` and
  *   `models.json` are nowhere near `~/.pi/agent`; the explicit runtime goes further and reads no
@@ -19,9 +19,13 @@
  *   neither reads the host's model definitions nor reaches the network for them.
  * - Extension discovery is off and the agent directory and settings are empty, so only the factories a
  *   test passes can load.
- * - `process.env` is never touched, so two harnesses can coexist and `cleanup()` leaves nothing behind
- *   but a deleted temp root. The one process-wide value the harness sets is pi's theme singleton, which
- *   a real session's startup sets too (`initTheme`); it is read-only from then on.
+ * - One process-wide value is set for the run: `PI_CODING_AGENT_DIR`, which is what `getAgentDir()`
+ *   reads. An extension that resolves its config through `getAgentDir()` (rather than taking a path) can
+ *   only see this run's temp agent directory that way, and `cleanup()` restores whatever was there
+ *   before. The value is correct for the innermost live run and is restored as each one cleans up, so
+ *   runs may overlap but one must not depend on another's directory being the current one.
+ * - The other process-wide value a run sets is pi's theme singleton, which a real session's startup
+ *   sets too (`initTheme`); it is read-only from then on.
  *
  * Type safety, and its limit. Everything this file builds against pi is checked against pi's own types
  * instead of cast: the tool calls are `ToolCall`, the assistant turns are `AssistantMessage`, the stream
@@ -54,8 +58,11 @@ import {
   type ExtensionFactory,
   type ExtensionUIContext,
   initTheme,
+  ModelRegistry,
   ModelRuntime,
+  type ProviderModelConfig,
   SessionManager,
+  type SessionStartEvent,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { theme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
@@ -87,6 +94,17 @@ export interface HarnessOptions {
   cwd?: string;
   /** Settings for the run; see `SettingsManager.inMemory` for the shape. */
   settings?: Parameters<typeof SettingsManager.inMemory>[0];
+  /** Files to place in the agent directory before the session starts: a config the
+   * extension under test reads at startup. Runs with `PI_CODING_AGENT_DIR` already
+   * pointing at that directory, so `getAgentDir()` resolves it. */
+  setup?: (context: { agentDir: string; cwd: string }) => void;
+  /** Extra models the run may select, beside the scripted one, in pi's own provider
+   * model shape. They share the scripted provider, so they are available the way an
+   * authenticated catalogue's models are. */
+  models?: ProviderModelConfig[];
+  /** Why this session is starting, as pi reports it on `session_start`. Default
+   * `startup`. A test that covers resume behaviour needs `resume` or `fork`. */
+  reason?: SessionStartEvent["reason"];
   /**
    * UI context: `{}` records toasts and footer status and answers dialogs with the safe-side
    * defaults; `false` binds pi's no-op UI context, as a print-mode parent does, so `ctx.hasUI` is false
@@ -132,6 +150,12 @@ export interface Harness {
   ui: HarnessUIState | undefined;
   /** Session cwd (a temp directory unless one was passed). */
   cwd: string;
+  /** The run's model registry, for a test that selects or inspects a model. */
+  modelRegistry: ModelRegistry;
+  /** This run's agent directory: the temp stand-in for `~/.pi/agent`, created
+   * before the session starts, so a test can place the config an extension reads
+   * there. `getAgentDir()` resolves this one for the duration of the run. */
+  agentDir: string;
   /** Temp root holding the agent directory and, unless one was passed, the session cwd. */
   root: string;
   /** Every session event, in order. */
@@ -233,6 +257,16 @@ function streamFor(response: ScriptedResponse) {
   queueMicrotask(emit);
   return stream;
 }
+
+/** Where pi reads the agent directory from. Set for a run so an extension calling
+ * `getAgentDir()` resolves this run's temp directory, and restored by `cleanup()`. */
+const AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
+
+/** Agent directories of the runs that are live, oldest first, and the value the host
+ * had before the first one. Restoration pops this run rather than writing back a value
+ * captured at creation, so overlapping runs restore correctly in any order. */
+const liveAgentDirs: string[] = [];
+let hostAgentDir: string | undefined;
 
 /** The fake model, used both for the session's selection and for the provider's catalog entry. */
 const FAUX_MODEL: Model<typeof FAUX_API> = {
@@ -344,6 +378,8 @@ function createUI(
 
 export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
   let root: string | undefined;
+  /** Undoes the agent-dir override, once it has been applied. */
+  let restoreAgentDir: (() => void) | undefined;
   const removeRoot = () => {
     if (!root) return;
     // Cleared only after the removal, so a failure leaves the path for a later attempt.
@@ -358,29 +394,55 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     root = mkdtempSync(join(tmpdir(), HARNESS_ROOT_PREFIX));
     const agentDir = join(root, "agent");
     const cwd = options.cwd ?? join(root, "cwd");
-    // A supplied cwd is the test's own directory: create it only if the test did not.
+    // A supplied directory is the test's own: create it only if the test did not.
     for (const dir of [agentDir, ...(options.cwd ? [] : [cwd])]) mkdirSync(dir, { recursive: true });
     // The credential store creates this file lazily, and a dialog in a bound UI makes pi
     // re-open it mid-run. Creating it up front keeps that read off the store's create path,
     // which some sandboxes refuse with EPERM on this filename.
     writeFileSync(join(agentDir, "auth.json"), "{}\n", { mode: 0o600 });
+    // Set before setup runs, so a closure reaching for `getAgentDir()` resolves this
+    // run's directory rather than the host's.
+    if (liveAgentDirs.length === 0) hostAgentDir = process.env[AGENT_DIR_ENV];
+    liveAgentDirs.push(agentDir);
+    process.env[AGENT_DIR_ENV] = agentDir;
+    restoreAgentDir = () => {
+      const at = liveAgentDirs.lastIndexOf(agentDir);
+      if (at >= 0) liveAgentDirs.splice(at, 1);
+      if (liveAgentDirs.length > 0) process.env[AGENT_DIR_ENV] = liveAgentDirs[liveAgentDirs.length - 1];
+      else if (hostAgentDir === undefined) delete process.env[AGENT_DIR_ENV];
+      else process.env[AGENT_DIR_ENV] = hostAgentDir;
+    };
+    options.setup?.({ agentDir, cwd });
 
     const contexts: TranscriptContext[] = [];
     const responses = (options.responses ?? ["ok"]).map(normalize);
     if (responses.length === 0) throw new Error("createHarness needs at least one scripted response");
     let calls = 0;
 
+    // Extra models share the scripted provider, so they are "available" the way a real
+    // catalogue's authenticated models are, and a tag scan can tell them apart.
+    const extraModels = (options.models ?? []).map((entry) => ({ ...FAUX_MODEL, ...entry }));
+
     const provider: ExtensionFactory = (pi) => {
       pi.registerProvider(FAUX_PROVIDER, {
         baseUrl: FAUX_MODEL.baseUrl,
         apiKey: "faux-key",
         api: FAUX_API,
-        models: [FAUX_MODEL],
-        streamSimple: (_model, context) => {
+        models: [FAUX_MODEL, ...extraModels],
+        streamSimple: (_model, context, options) => {
           contexts.push(context);
           const response = responses[calls % responses.length];
           calls++;
-          return streamFor(response);
+          // A real provider hands its payload to `onPayload` before sending, which is how
+          // `before_provider_request` handlers run. Skipping it would make that hook
+          // unreachable from a harness run, so the payload goes through it first and the
+          // response follows on the same stream once it resolves.
+          const stream = createAssistantMessageEventStream();
+          const pending = options?.onPayload?.({ messages: context.messages }, _model);
+          void Promise.resolve(pending).then(async () => {
+            for await (const event of streamFor(response)) stream.push(event);
+          });
+          return stream;
         },
       });
     };
@@ -409,9 +471,10 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       modelRuntime,
       model: FAUX_MODEL,
       resourceLoader,
-      sessionManager: SessionManager.inMemory(),
+      sessionManager: SessionManager.inMemory(cwd),
       settingsManager,
       tools: options.tools,
+      sessionStartEvent: { type: "session_start", reason: options.reason ?? "startup" },
     });
 
     const events: AgentSessionEvent[] = [];
@@ -442,7 +505,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       session,
       ui: uiState?.state,
       cwd,
+      modelRegistry: new ModelRegistry(modelRuntime),
       root,
+      agentDir,
       events,
       eventsOfType<T extends AgentSessionEvent["type"]>(type: T): Extract<AgentSessionEvent, { type: T }>[] {
         return events.filter((event): event is Extract<AgentSessionEvent, { type: T }> => event.type === type);
@@ -495,6 +560,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
       cleanup: () => {
         unsubscribe();
         session.dispose();
+        restoreAgentDir?.();
         removeRoot();
       },
     };
@@ -502,6 +568,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     return harness;
   } catch (error) {
     try {
+      // The setting happens before the session exists, so a failure past it must
+      // undo the environment too, not only the temp root.
+      if (restoreAgentDir) restoreAgentDir();
       removeRoot();
     } catch {
       // A failure to clean up must not replace the failure that caused it.

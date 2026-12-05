@@ -7,12 +7,13 @@
  * hook to pin. The catalogue is also the only honest source for these prices:
  * OpenRouter's listing for the same host lags or disagrees.
  *
- * The query is the policy, not a display filter: EU inference, no training, no
- * logging, and EU-owned providers (filtered client-side because the API has no
- * parameter for it). A route outside it is not registered, so it cannot be
- * selected by accident.
+ * The query keeps the training and logging filters, so those two are settled before a
+ * route arrives. What a host records about moderation and onward reading is carried on
+ * the row, so the policy and the picker decide that from one set of facts.
  */
 
+import { EU_MEMBER_STATES } from "../../shared/geo";
+import type { AccessState, ModelHandling, ModerationState } from "../../shared/model-tags";
 import { readCache, writeCache } from "../../shared/or-catalog";
 import type { PiModel, Route } from "../../shared/route-catalog";
 import { sortRoutes } from "../../shared/route-catalog";
@@ -61,7 +62,14 @@ export interface OpperItem {
     output?: number[];
     cached_input?: number[];
   };
-  compliance?: { zdr?: { subprocessors?: boolean | null } };
+  compliance?: {
+    inference_location?: string;
+    training?: string;
+    logging?: string;
+    moderation?: string;
+    third_party_access?: boolean | null;
+    zdr?: { subprocessors?: boolean | null };
+  };
   performance?: { tokens_per_second?: number; ttft_ms?: number };
   service_tier?: string;
   list_pricing?: { input?: number[]; output?: number[]; cached_input?: number[] };
@@ -76,61 +84,9 @@ export interface OpperPage {
   next_offset?: number;
 }
 
-/** EU member states, alpha-2. The models API has no owner-country filter:
- * `provider_country`, `owner_country`, `country` and friends are accepted and
- * ignored, so ownership is filtered here, fail-closed. An EU inference location
- * says where a request runs, not who owns the host. */
-export const EU_PROVIDER_COUNTRIES: ReadonlySet<string> = new Set([
-  "AT",
-  "BE",
-  "BG",
-  "HR",
-  "CY",
-  "CZ",
-  "DK",
-  "EE",
-  "FI",
-  "FR",
-  "DE",
-  "GR",
-  "HU",
-  "IE",
-  "IT",
-  "LV",
-  "LT",
-  "LU",
-  "MT",
-  "NL",
-  "PL",
-  "PT",
-  "RO",
-  "SK",
-  "SI",
-  "ES",
-  "SE",
-]);
-
 function firstPrice(value: number[] | undefined): number | undefined {
   const price = value?.[0];
   return typeof price === "number" && Number.isFinite(price) && price >= 0 ? price : undefined;
-}
-
-/** True only when the catalogue records that a provider's subprocessors may
- * read content. That records onward serving: the prompt reaches a host behind
- * the one named, which the route's own source list shows as an upstream
- * inference API. `null` means the question was never recorded, a different
- * fact, so it is carried on the row instead of filtering the route out. */
-export function subprocessorsReadContent(item: OpperItem): boolean {
-  return item.compliance?.zdr?.subprocessors === true;
-}
-
-/** What the row says about onward access. `unknown` stays visible, because a
- * route whose answer was never recorded should not read like a clean one. */
-export function subprocessorPosture(item: OpperItem): Route["subprocessors"] {
-  const value = item.compliance?.zdr?.subprocessors;
-  if (value === true) return "reads";
-  if (value === false) return "none";
-  return "unknown";
 }
 
 /** Token-priced chat routes only: a price in another billing unit (per image,
@@ -150,9 +106,8 @@ export function canonicalModel(item: OpperItem): string {
 
 export function toRoute(item: OpperItem): Route | undefined {
   if (!isTokenPriced(item)) return undefined;
-  if (subprocessorsReadContent(item)) return undefined;
   const country = item.provider?.owner_country;
-  if (country === undefined || !EU_PROVIDER_COUNTRIES.has(country)) return undefined;
+  if (country === undefined || !EU_MEMBER_STATES.has(country)) return undefined;
   const campaign = (item.price_campaigns ?? []).find(
     (entry) => entry.active !== false && entry.discount_percent !== undefined,
   );
@@ -163,7 +118,7 @@ export function toRoute(item: OpperItem): Route | undefined {
     provider: item.provider?.display_name ?? item.provider?.slug ?? "unknown",
     country,
     quant: item.quantization,
-    subprocessors: subprocessorPosture(item),
+    handling: toHandling(item),
     tier: item.service_tier,
     inputPerM: firstPrice(item.pricing?.input) as number,
     outputPerM: firstPrice(item.pricing?.output) as number,
@@ -205,7 +160,41 @@ export function toPiModel(item: OpperItem): PiModel | undefined {
     },
     contextWindow,
     maxTokens: item.max_output_tokens ?? Math.min(contextWindow, 65536),
+    handling: toHandling(item),
   };
+}
+
+/** The catalogue's own record of where this route runs and what its host keeps.
+ *
+ * This is the only place catalogue strings are read, so every magic value lives
+ * here instead of leaking into the policy. Only the recorded safe answer passes:
+ * a row that omits `training` or `logging` fails that axis, the same way an
+ * unrecorded subprocessor answer does. */
+export function toHandling(item: OpperItem): ModelHandling {
+  const c = item.compliance;
+  return {
+    inferenceLocation: c?.inference_location ?? item.provider?.owner_country,
+    trainsOnPrompts: c?.training !== "no",
+    retainsPrompts: c?.logging !== "none",
+    moderation: moderationOf(c?.moderation),
+    subprocessors: accessOf(c?.zdr?.subprocessors),
+    thirdParty: accessOf(c?.third_party_access),
+  };
+}
+
+/** `flagged` is a classifier reviewing what it flags; any other recorded value,
+ * including `mandatory`, means prompts are reviewed routinely. */
+function moderationOf(value: string | undefined): ModerationState {
+  if (value === undefined || value === "unknown") return "unrecorded";
+  if (value === "none") return "off";
+  if (value === "default_on") return "flagged";
+  return "on";
+}
+
+function accessOf(value: boolean | null | undefined): AccessState {
+  if (value === true) return "reads";
+  if (value === false) return "none";
+  return "unrecorded";
 }
 
 /** Keep only rows the mapping can use; a malformed row must not take the whole

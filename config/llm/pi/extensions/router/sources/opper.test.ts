@@ -2,8 +2,9 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deriveTags, type ModelHandling } from "../../shared/model-tags";
 import { writeCache } from "../../shared/or-catalog";
-import { formatRoute } from "../../shared/route-catalog";
+import { formatRoute, onwardFrom } from "../../shared/route-catalog";
 import {
   cachedRoutes,
   cacheExpiry,
@@ -11,6 +12,7 @@ import {
   fetchOpperCatalogue,
   isTokenPriced,
   type OpperItem,
+  toHandling,
   toPiModel,
   toPiModels,
   toRoute,
@@ -31,7 +33,14 @@ function item(overrides: Partial<OpperItem> = {}): OpperItem {
     params: { reasoning: { default: "high" } },
     provider: { slug: "host", display_name: "Host", owner_country: "SI" },
     pricing: { billing_unit: "per_mtok", input: [0.2], output: [0.6], cached_input: [0.005] },
-    compliance: { zdr: { subprocessors: false } },
+    compliance: {
+      inference_location: "EU",
+      training: "no",
+      logging: "none",
+      moderation: "none",
+      third_party_access: false,
+      zdr: { subprocessors: false },
+    },
     ...overrides,
   };
 }
@@ -56,7 +65,7 @@ describe("canonicalModel", () => {
   });
 
   test("keeps two dated releases apart when the checkpoint key is absent", () => {
-    const dated = canonicalModel(item({ id: "host/model-a-1017", model: undefined }));
+    const dated = canonicalModel(item({ id: "host/model-a-snapshot", model: undefined }));
     const undated = canonicalModel(item({ id: "host/model-a", model: undefined }));
     expect(dated).not.toBe(undated);
   });
@@ -94,20 +103,105 @@ describe("toPiModel", () => {
   });
 });
 
-describe("subprocessor access", () => {
-  const withZdr = (subprocessors: boolean | null | undefined) => item({ compliance: { zdr: { subprocessors } } });
+describe("toHandling", () => {
+  /** One catalogue row with only the handling fields under test. */
+  const row = (compliance: OpperItem["compliance"]): ModelHandling => toHandling(item({ compliance }));
 
-  test("a host whose subprocessors cannot read content is kept", () => {
-    expect(toRoute(withZdr(false))?.subprocessors).toBe("none");
+  test("the recorded safe answer on every axis is clean", () => {
+    expect(
+      row({
+        inference_location: "EU",
+        training: "no",
+        logging: "none",
+        moderation: "none",
+        third_party_access: false,
+        zdr: { subprocessors: false },
+      }),
+    ).toEqual({
+      inferenceLocation: "EU",
+      trainsOnPrompts: false,
+      retainsPrompts: false,
+      moderation: "off",
+      subprocessors: "none",
+      thirdParty: "none",
+    });
   });
 
-  test("a host whose subprocessors may read content is dropped", () => {
-    expect(toRoute(withZdr(true))).toBeUndefined();
+  test("training is clean only on the recorded no", () => {
+    expect(row({ training: "no" }).trainsOnPrompts).toBe(false);
+    expect(row({ training: "yes" }).trainsOnPrompts).toBe(true);
+    expect(row({}).trainsOnPrompts).toBe(true);
+  });
+
+  test("logging is clean only on none", () => {
+    expect(row({ logging: "none" }).retainsPrompts).toBe(false);
+    expect(row({ logging: "30d" }).retainsPrompts).toBe(true);
+    expect(row({}).retainsPrompts).toBe(true);
+  });
+
+  test("each moderation value maps to its own state", () => {
+    expect(row({ moderation: "none" }).moderation).toBe("off");
+    expect(row({ moderation: "default_on" }).moderation).toBe("flagged");
+    expect(row({ moderation: "mandatory" }).moderation).toBe("on");
+    expect(row({ moderation: "unknown" }).moderation).toBe("unrecorded");
+    expect(row({}).moderation).toBe("unrecorded");
+  });
+
+  test("each access value maps to its own state", () => {
+    expect(row({ zdr: { subprocessors: false } }).subprocessors).toBe("none");
+    expect(row({ zdr: { subprocessors: true } }).subprocessors).toBe("reads");
+    expect(row({ zdr: { subprocessors: null } }).subprocessors).toBe("unrecorded");
+    expect(row({}).subprocessors).toBe("unrecorded");
+    expect(row({ third_party_access: false }).thirdParty).toBe("none");
+    expect(row({ third_party_access: true }).thirdParty).toBe("reads");
+    expect(row({ third_party_access: null }).thirdParty).toBe("unrecorded");
+  });
+
+  test("an EU-owned row with no recorded location still derives eu", () => {
+    const route = item({ compliance: {}, provider: { display_name: "Host", owner_country: "SI" } });
+    expect(deriveTags(toHandling(route))).toContain("eu");
+  });
+
+  test("a parsed record derives the tags a policy reads", () => {
+    const clean = row({
+      inference_location: "SI",
+      training: "no",
+      logging: "none",
+      moderation: "none",
+      third_party_access: false,
+      zdr: { subprocessors: false },
+    });
+    expect(deriveTags(clean).sort()).toEqual(["eu", "zdr"]);
+    const flagged = row({
+      inference_location: "FR",
+      training: "no",
+      logging: "none",
+      moderation: "default_on",
+      third_party_access: false,
+      zdr: { subprocessors: false },
+    });
+    expect(deriveTags(flagged).sort()).toEqual(["eu", "zdr-safety"]);
+    // The base row's host is EU-owned, so it still earns `eu` by location; what it
+    // cannot earn is either zdr tier, because nothing about its handling is recorded.
+    expect(deriveTags(row({}))).toEqual(["eu"]);
+  });
+});
+
+describe("subprocessor access", () => {
+  const withZdr = (subprocessors: boolean | null | undefined) =>
+    item({ compliance: { ...item().compliance, zdr: { subprocessors } } });
+
+  test("a host whose subprocessors cannot read content is kept", () => {
+    expect(onwardFrom(toRoute(withZdr(false))?.handling)).toBe("none");
+  });
+
+  test("a host whose subprocessors may read content is kept and marked", () => {
+    expect(onwardFrom(toRoute(withZdr(true))?.handling)).toBe("reads");
   });
 
   test("an unrecorded stance keeps the route and marks it unknown", () => {
-    expect(toRoute(withZdr(null))?.subprocessors).toBe("unknown");
-    expect(toRoute(item({ compliance: {} }))?.subprocessors).toBe("unknown");
+    expect(onwardFrom(toRoute(withZdr(null))?.handling)).toBe("unknown");
+    expect(onwardFrom(toRoute(item({ compliance: {} }))?.handling)).toBe("unknown");
   });
 });
 
@@ -174,15 +268,15 @@ describe("toPiModels", () => {
 describe("toRoutes", () => {
   const rows = [
     item({
-      id: "host/fam-1017",
-      model: "fam-1017",
+      id: "host/fam-snapshot",
+      model: "fam-snapshot",
       pricing: { billing_unit: "per_mtok", input: [0.2], output: [0.6] },
     }),
     item({ id: "host/fam", model: "fam", pricing: { billing_unit: "per_mtok", input: [0.3], output: [0.9] } }),
   ];
 
   test("lists every route, cheapest input first", () => {
-    expect(toRoutes(rows).map((route) => route.id)).toEqual(["host/fam-1017", "host/fam"]);
+    expect(toRoutes(rows).map((route) => route.id)).toEqual(["host/fam-snapshot", "host/fam"]);
   });
 });
 

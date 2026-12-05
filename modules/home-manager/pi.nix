@@ -140,8 +140,14 @@ in
         providers = {
           # Category: Local providers
 
+          # A local model also carries `zdr`: nothing leaves this machine, so no one
+          # can train on, keep or read a prompt. `local` stays its own tag so a
+          # policy can still demand this machine specifically.
           lmstudio = {
-            tags = [ "local" ];
+            tags = [
+              "local"
+              "zdr"
+            ];
             baseUrl = "http://127.0.0.1:1234/v1";
             api = "openai-completions";
             apiKey = "lm-studio";
@@ -178,7 +184,10 @@ in
           # Global Qwen defaults: temp=0.6, top_p=0.95, top_k=20 (precise coding).
           # Sidecar roles override to: temp=0.7, top_p=0.8, top_k=20 (concise non-thinking).
           omlx = {
-            tags = [ "local" ];
+            tags = [
+              "local"
+              "zdr"
+            ];
             baseUrl = "http://127.0.0.1:8124/v1";
             api = "openai-completions";
             apiKey = "not-needed";

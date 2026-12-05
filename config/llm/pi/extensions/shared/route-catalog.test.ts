@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { formatRoute, type Route, rankRoutes, sortRoutes } from "./route-catalog";
+import type { ModelHandling } from "./model-tags";
+import { formatRoute, onwardFrom, type Route, rankRoutes, sortRoutes } from "./route-catalog";
 
 function route(overrides: Partial<Route> = {}): Route {
   return {
@@ -9,7 +10,6 @@ function route(overrides: Partial<Route> = {}): Route {
     provider: "Host",
     country: "DE",
     quant: "fp8",
-    subprocessors: "none",
     inputPerM: 0.2,
     outputPerM: 0.6,
     cacheReadPerM: 0.005,
@@ -24,7 +24,17 @@ describe("sortRoutes", () => {
   });
 
   test("at equal price, a recorded no-subprocessor route wins over an unrecorded one", () => {
-    const rows = sortRoutes([route({ id: "unknown", subprocessors: "unknown" }), route({ id: "none" })]);
+    const clean: ModelHandling = {
+      trainsOnPrompts: false,
+      retainsPrompts: false,
+      moderation: "off",
+      subprocessors: "none",
+      thirdParty: "none",
+    };
+    const rows = sortRoutes([
+      route({ id: "unknown", handling: { ...clean, subprocessors: "unrecorded" } }),
+      route({ id: "none", handling: clean }),
+    ]);
     expect(rows.map((row) => row.id)).toEqual(["none", "unknown"]);
   });
 
@@ -131,18 +141,56 @@ describe("rankRoutes", () => {
   });
 });
 
+describe("onwardFrom", () => {
+  test("onwardFrom reports a reading third party as reads", () => {
+    const thirdPartyReads: ModelHandling = {
+      trainsOnPrompts: false,
+      retainsPrompts: false,
+      moderation: "off",
+      subprocessors: "none",
+      thirdParty: "reads",
+    };
+    expect(onwardFrom(thirdPartyReads)).toBe("reads");
+  });
+
+  test("an unrecorded third party leaves the row open rather than clean", () => {
+    const thirdPartyUnknown: ModelHandling = {
+      trainsOnPrompts: false,
+      retainsPrompts: false,
+      moderation: "off",
+      subprocessors: "none",
+      thirdParty: "unrecorded",
+    };
+    expect(onwardFrom(thirdPartyUnknown)).toBe("unknown");
+  });
+});
+
 describe("formatRoute", () => {
   test("an unrecorded subprocessor stance is marked", () => {
-    expect(formatRoute(route({ subprocessors: "unknown" }))).toContain("sub?");
+    expect(formatRoute(route({ handling: undefined }))).toContain("sub?");
   });
 
   test("a recorded no-subprocessor answer is marked apart from an unrecorded one", () => {
-    const line = formatRoute(route({ subprocessors: "none" }));
+    const clean: ModelHandling = {
+      trainsOnPrompts: false,
+      retainsPrompts: false,
+      moderation: "off",
+      subprocessors: "none",
+      thirdParty: "none",
+    };
+    const line = formatRoute(route({ handling: clean }));
     expect(line).not.toMatch(/sub[?!]/);
   });
 
   test("content a subprocessor may read is marked apart from both", () => {
-    expect(formatRoute(route({ subprocessors: "reads" }))).toContain("sub!");
+    const reading: ModelHandling = {
+      trainsOnPrompts: false,
+      retainsPrompts: false,
+      moderation: "off",
+      subprocessors: "reads",
+      thirdParty: "none",
+    };
+    expect(formatRoute(route({ handling: reading }))).toContain("sub!");
   });
 
   test("a campaign carries its list rates and end date", () => {
@@ -177,9 +225,9 @@ describe("formatRoute", () => {
   });
 
   test("a long router and provider name are printed whole", () => {
-    const line = formatRoute(route({ source: "openrouter", provider: "Lambdalabs Inc" }));
-    expect(line).toContain("openrouter");
-    expect(line).toContain("Lambdalabs Inc");
+    const line = formatRoute(route({ source: "gateway", provider: "Acme Hosting Ltd" }));
+    expect(line).toContain("gateway");
+    expect(line).toContain("Acme Hosting Ltd");
     expect(line.indexOf("host/model-a")).toBe(formatRoute(route()).indexOf("host/model-a"));
   });
 

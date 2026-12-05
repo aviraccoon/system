@@ -347,12 +347,22 @@ describe("real extension loading", () => {
 });
 
 /** What the harness changed: a value it altered, or a variable it added with a value. */
-function envProblems(host: Map<string, string | undefined>, current: Map<string, string | undefined>): string[] {
+/** The one variable a run sets on purpose, so `getAgentDir()` resolves the run's own
+ * directory. It is expected to differ while a run is live and to be restored after. */
+const AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
+
+function envProblems(
+  host: Map<string, string | undefined>,
+  current: Map<string, string | undefined>,
+  allowed: readonly string[] = [],
+): string[] {
   const problems: string[] = [];
   for (const [key, value] of host) {
+    if (allowed.includes(key)) continue;
     if (current.get(key) !== value) problems.push(`${key}: was ${value}, now ${current.get(key)}`);
   }
   for (const [key, value] of current) {
+    if (allowed.includes(key)) continue;
     if (!host.has(key) && value !== undefined) problems.push(`${key}: added with a value`);
   }
   return problems;
@@ -395,7 +405,14 @@ describe("isolation", () => {
         "after cleanup",
       ]);
       for (const snapshot of snapshots) {
-        expect({ where: snapshot.where, problems: envProblems(host, snapshot.env) }).toEqual({
+        // Mid-run the agent-dir variable must name this run's directory, not the host's;
+        // after cleanup every key, that one included, has to be exactly what the host had.
+        const isCleanup = snapshot.where === "after cleanup";
+        if (!isCleanup) {
+          expect([snapshot.where, snapshot.env.get(AGENT_DIR_ENV)]).toEqual([snapshot.where, current.agentDir]);
+        }
+        const allowed = isCleanup ? [] : [AGENT_DIR_ENV];
+        expect({ where: snapshot.where, problems: envProblems(host, snapshot.env, allowed) }).toEqual({
           where: snapshot.where,
           problems: [],
         });
@@ -445,6 +462,33 @@ describe("isolation", () => {
     expect(existsSync(current.root)).toBe(false);
   });
 
+  test("setup runs with the run's agent dir already in the environment", async () => {
+    let seen: string | undefined;
+    harness = await createHarness({
+      setup: () => {
+        seen = process.env[AGENT_DIR_ENV];
+      },
+    });
+    expect(seen).toBe(harness.agentDir);
+  });
+
+  test("cleanup restores the agent dir of the run that is still live", async () => {
+    // The later run cleans up first: the surviving run is not the one at the bottom
+    // of the stack, which is where a naive restore would leave the variable.
+    const before = process.env[AGENT_DIR_ENV];
+    const first = await createHarness({ responses: ["first"] });
+    const second = await createHarness({ responses: ["second"] });
+    try {
+      second.cleanup();
+      expect(process.env[AGENT_DIR_ENV]).toBe(first.agentDir);
+      await first.run("hello");
+      expect(first.lastText()).toBe("first");
+    } finally {
+      first.cleanup();
+    }
+    expect(process.env[AGENT_DIR_ENV]).toBe(before);
+  });
+
   test("two harnesses coexist and clean up independently", async () => {
     const first = await createHarness({ responses: ["first"] });
     const second = await createHarness({ responses: ["second"] });
@@ -455,10 +499,12 @@ describe("isolation", () => {
       expect(second.lastText()).toBe("second");
       expect(first.root).not.toBe(second.root);
 
-      // Cleaning up one must leave the other usable, not just present.
+      // Cleaning up one must leave the other usable, not just present, and must hand the
+      // agent-dir variable back to the run that is still live.
       first.cleanup();
       expect(existsSync(first.root)).toBe(false);
       expect(existsSync(second.root)).toBe(true);
+      expect(process.env[AGENT_DIR_ENV]).toBe(second.agentDir);
       await second.run("again");
       expect(second.lastText()).toBe("second");
     } finally {

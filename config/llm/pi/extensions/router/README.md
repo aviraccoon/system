@@ -31,15 +31,21 @@ its own model, served by whichever router ranks best.
 A row is one selectable pin:
 
 ```
-opper       acme                  DE   fp8              $0.200/$0.600/$0.005              -     acme/model-x-1017
-opper       acme-two              NL   fp8    flex      $0.150/$0.600/$0.002  -50% list $0.300/$1.200 until 12-12  -     acme-two/model-x-1017
+opper       acme                  DE   fp8              $0.200/$0.600/$0.005              -     acme/model-alpha
+opper       acme-two              NL   fp8    flex      $0.150/$0.600/$0.002  -50% list $0.300/$1.200 until 12-12  -     acme-two/model-alpha
 ```
 
 Router, host, host country, quantization, tier, input/output/cache-read price per
-million, any campaign (its list rates and end date), the onward column, and the
-id to call. `-` in the cache column means the route lists no cache tier, which is
-not a free one. In the onward column `-` is a recorded no-subprocessor answer,
-`sub?` was never recorded, and `sub!` means a subprocessor may read content.
+million, any campaign (its list rates and end date), who else may read the
+prompt, and the id to call. `-` in the cache column means the route lists no
+cache tier, which is not a free one.
+
+The column before the id answers one question: can something other than the host
+you are naming read what you send? `-` means the catalogue records that nothing
+else can, `sub?` means it was never recorded, and `sub!` means a subprocessor or
+third party may. That question is separate from where inference runs: a host can
+be inside the EU and still hand content onward, so a route reading `sub!` fails a
+`zdr` requirement even with `eu` present.
 
 ## Keys
 
@@ -74,9 +80,11 @@ price alone.
 ## Limits
 
 - Registration is the policy: only routes a source accepts reach the list. For
-  Opper that is EU inference, no training, no logging and an EU-owned host; a
-  route whose provider may hand content to a host behind it is dropped, and one
-  that never answered is kept with `sub?`.
+  Opper that is EU inference, no training, no logging and an EU-owned host. What a
+  host records about onward reading does not filter the list: a route whose
+  subprocessors or a third party may read is kept and marked `sub!`, and one that
+  never answered is kept with `sub?`. The automatic pick is narrower than the list
+  and takes only a route the catalogue records as clean on every axis.
 - The Opper catalogue is cached under `~/.cache/model-scan/` for at most an hour,
   and expires earlier at the first published price change. A price that moves
   inside that window is ranked on the cached number until the entry expires.

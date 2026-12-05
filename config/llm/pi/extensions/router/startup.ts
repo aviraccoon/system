@@ -9,6 +9,7 @@
  */
 
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { zdrState } from "../shared/model-tags";
 import { type Route, rankRoutes } from "../shared/route-catalog";
 import type { MixShares } from "../shared/session-workload";
 
@@ -36,8 +37,16 @@ export function standardTier(routes: readonly Route[]): Route[] {
   return routes.filter((route) => route.tier === undefined);
 }
 
+/** Routes whose host records nothing that would let content leave: no training, no
+ * retention, no subprocessor or third-party reads, and no unrecorded answer. An
+ * automatic pick never lands on anything else, whatever the project's policy allows:
+ * reaching such a host is a person's decision, not a startup step nobody watched. */
+function zdrRoutes(routes: readonly Route[]): Route[] {
+  return routes.filter((route) => zdrState(route.handling) === "clean");
+}
+
 export function bestRouteForModel(routes: readonly Route[], modelId: string, shares?: MixShares): Route | undefined {
-  return rankRoutes(standardTier(routesForModel(routes, modelId)), undefined, shares)[0]?.route;
+  return rankRoutes(zdrRoutes(standardTier(routesForModel(routes, modelId))), undefined, shares)[0]?.route;
 }
 
 export interface StartupPick {
