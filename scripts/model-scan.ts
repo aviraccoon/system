@@ -73,7 +73,7 @@ interface ORModel {
   supported_parameters: string[];
   hugging_face_id: string | null;
   benchmarks?: {
-    artificial_analysis?: { intelligence_index?: number; coding_index?: number; agentic_index?: number };
+    artificial_analysis?: { intelligence_index?: number; engineering_index?: number };
   };
 }
 
@@ -85,10 +85,12 @@ interface AAModel {
   model_creator: { id: string; name: string } | null;
   evaluations: Record<string, number | null>;
   pricing: { price_1m_input_tokens: number | null };
-  performance: {
-    median_output_tokens_per_second: number | null;
-    median_time_to_first_token_seconds: number | null;
-  };
+  /** Free-shape Performance v3: headline means only. Null for a row without
+   * measurements. */
+  performance_v3?: {
+    mean_output_tokens_per_second: number | null;
+    mean_time_to_first_token_seconds: number | null;
+  } | null;
 }
 
 interface PiProvider {
@@ -129,7 +131,7 @@ interface JoinedModel {
   inputTypes: string[];
   hasReasoning: boolean;
   hasTools: boolean;
-  aaCoding?: number;
+  aaEng?: number;
   aaIntel?: number;
   aaSpeed?: number;
   aaLatency?: number;
@@ -323,7 +325,7 @@ function loadPiConfig(): PiModelsFile | null {
 /** OR-style namespace guessed from an AA creator name ("Z AI" -> "z-ai"), for
  * findORModel's exact-id lookup. The V2 free shape dropped the creator slug,
  * and OR namespaces disagree with creator names anyway (meta vs meta-llama), so
- * it is only a preference — the coding-index match carries the misses. */
+ * it is only a preference — the engineering-index match carries the misses. */
 function creatorNamespace(name: string | undefined): string {
   return slugify(name ?? "");
 }
@@ -345,18 +347,18 @@ function joinORWithAA(orModel: ORModel, aaLookup: Map<string, AAModel>): AAModel
 
 /** OR model for an AA entry. The bare creator/slug lookup can land on the
  * family's older OR id (AA keeps the newest release under the bare slug), so
- * prefer an OR model whose embedded coding index matches — same namespace
+ * prefer an OR model whose embedded engineering index matches — same namespace
  * first, then a unique match anywhere, since AA and OR disagree on some
  * namespaces (meta vs meta-llama, xai vs x-ai). Direct lookup is the fallback. */
 function findORModel(bm: AAModel, orLookup: Map<string, ORModel>): ORModel | undefined {
   const creator = creatorNamespace(bm.model_creator?.name);
   const direct = orLookup.get(`${creator}/${bm.slug}`) ?? orLookup.get(bm.slug) ?? orLookup.get(bm.name);
-  const coding = bm.evaluations?.artificial_analysis_coding_index;
-  if (coding == null || direct?.benchmarks?.artificial_analysis?.coding_index === coding) return direct;
+  const eng = bm.evaluations?.artificial_analysis_engineering_index;
+  if (eng == null || direct?.benchmarks?.artificial_analysis?.engineering_index === eng) return direct;
   let unique: ORModel | undefined;
   let ambiguous = false;
   for (const m of orLookup.values()) {
-    if (m.benchmarks?.artificial_analysis?.coding_index !== coding) continue;
+    if (m.benchmarks?.artificial_analysis?.engineering_index !== eng) continue;
     if (creator && m.id.split("/")[0] === creator) return m;
     if (unique && unique.id !== m.id) ambiguous = true;
     else unique ??= m;
@@ -364,25 +366,25 @@ function findORModel(bm: AAModel, orLookup: Map<string, ORModel>): ORModel | und
   return ambiguous ? direct : (unique ?? direct);
 }
 
-/** AA entry describing the release OR pins: the slug join when its coding index
- * matches OR's embedded one, else the same-creator entry carrying that index
- * (the join is the family's newest release). */
+/** AA entry describing the release OR pins: the slug join when its engineering
+ * index matches OR's embedded one, else the same-creator entry carrying that
+ * index (the join is the family's newest release). */
 function findAARelease(orModel: ORModel, aaModels: AAModel[], aaLookup: Map<string, AAModel>): AAModel | undefined {
   const direct = joinORWithAA(orModel, aaLookup);
-  const coding = orModel.benchmarks?.artificial_analysis?.coding_index;
+  const eng = orModel.benchmarks?.artificial_analysis?.engineering_index;
   const creatorId = direct?.model_creator?.id;
-  if (coding == null || creatorId == null || direct?.evaluations?.artificial_analysis_coding_index === coding) {
+  if (eng == null || creatorId == null || direct?.evaluations?.artificial_analysis_engineering_index === eng) {
     return direct;
   }
   for (const m of aaModels) {
-    if (m.model_creator?.id === creatorId && m.evaluations?.artificial_analysis_coding_index === coding) {
+    if (m.model_creator?.id === creatorId && m.evaluations?.artificial_analysis_engineering_index === eng) {
       return m;
     }
   }
   return direct;
 }
 
-/** Benchmarks for one model. OR embeds AA's index for the exact release, while
+/** Benchmarks for one model. OR embeds AA's indices for the exact release, while
  * the AA API keeps a family's newest release under the bare slug. So the
  * embedded value wins; the slug join is the fallback and the only source of
  * speed/latency — and when the bare slug has moved to a newer release, the
@@ -392,21 +394,21 @@ function benchmarksFor(
   m: ORModel,
   aaLookup: Map<string, AAModel>,
 ): {
-  coding?: number;
+  eng?: number;
   intel?: number;
   speed?: number;
   latency?: number;
 } {
   const embedded = m.benchmarks?.artificial_analysis;
   const aa = joinORWithAA(m, aaLookup);
-  const joinedCoding = aa?.evaluations?.artificial_analysis_coding_index;
-  const moved = embedded?.coding_index != null && joinedCoding != null && joinedCoding !== embedded.coding_index;
+  const joinedEng = aa?.evaluations?.artificial_analysis_engineering_index;
+  const moved = embedded?.engineering_index != null && joinedEng != null && joinedEng !== embedded.engineering_index;
   const joined = moved ? undefined : aa;
   return {
-    coding: embedded?.coding_index ?? joined?.evaluations?.artificial_analysis_coding_index ?? undefined,
+    eng: embedded?.engineering_index ?? joined?.evaluations?.artificial_analysis_engineering_index ?? undefined,
     intel: embedded?.intelligence_index ?? joined?.evaluations?.artificial_analysis_intelligence_index ?? undefined,
-    speed: joined?.performance?.median_output_tokens_per_second ?? undefined,
-    latency: joined?.performance?.median_time_to_first_token_seconds ?? undefined,
+    speed: joined?.performance_v3?.mean_output_tokens_per_second ?? undefined,
+    latency: joined?.performance_v3?.mean_time_to_first_token_seconds ?? undefined,
   };
 }
 
@@ -729,7 +731,7 @@ async function discover(): Promise<void> {
       hasReasoning:
         m.supported_parameters.includes("reasoning") || m.supported_parameters.includes("include_reasoning"),
       hasTools: m.supported_parameters.includes("tools"),
-      aaCoding: b.coding,
+      aaEng: b.eng,
       aaIntel: b.intel,
       aaSpeed: b.speed,
       aaLatency: b.latency,
@@ -737,9 +739,9 @@ async function discover(): Promise<void> {
     });
   }
 
-  /** Ranking/visibility key: the coding index when AA has published one, else
-   * the intelligence index (newest releases are often intel-only at first). */
-  const quality = (m: JoinedModel): number => m.aaCoding ?? m.aaIntel ?? -1;
+  /** Ranking/visibility key: the engineering index when AA publishes one, else
+   * the intelligence index. */
+  const quality = (m: JoinedModel): number => m.aaEng ?? m.aaIntel ?? -1;
 
   // Sort by ranking quality descending (models without any index go last)
   candidates.sort((a, b) => quality(b) - quality(a));
@@ -753,10 +755,10 @@ async function discover(): Promise<void> {
   // Every comparable column gets heat tiers at its own terciles.
   const valueScore = (m: JoinedModel): number => {
     const b = blend31(m.pricing.inMed, m.pricing.outMed);
-    return m.aaCoding != null && Number.isFinite(b) ? m.aaCoding / b : NaN;
+    return m.aaEng != null && Number.isFinite(b) ? m.aaEng / b : NaN;
   };
   const tiers = {
-    coding: makeTiers(candidates.map((m) => m.aaCoding ?? NaN)),
+    eng: makeTiers(candidates.map((m) => m.aaEng ?? NaN)),
     intel: makeTiers(candidates.map((m) => m.aaIntel ?? NaN)),
     speed: makeTiers(candidates.map((m) => m.aaSpeed ?? NaN)),
     inPrice: makeTiers(
@@ -785,9 +787,9 @@ async function discover(): Promise<void> {
       const v = valueScore(m);
       return {
         Model: m.orId,
-        Coding:
-          m.aaCoding != null
-            ? paint(m.aaCoding.toFixed(1).padStart(5), tiers.coding(m.aaCoding))
+        Eng:
+          m.aaEng != null
+            ? paint(m.aaEng.toFixed(1).padStart(5), tiers.eng(m.aaEng))
             : `${DIM}${"".padStart(5)}${RESET}`,
         Intel:
           m.aaIntel != null
@@ -838,12 +840,12 @@ async function discover(): Promise<void> {
     ? `medians over N priced ZDR endpoints · You rng = your mix's min–max $/mo`
     : `ZDR endpoint catalog unavailable — listed model-level rates, which zdr=true may not reach`;
   console.log(
-    `\n${BOLD}ZDR-eligible models ranked by coding quality${RESET}  ${DIM}(${tableRows.length} models; rows with no Coding index rank by Intel; ${pricingNote})${RESET}`,
+    `\n${BOLD}ZDR-eligible models ranked by engineering index${RESET}  ${DIM}(${tableRows.length} models; rows with no engineering index rank by intelligence index; ${pricingNote})${RESET}`,
   );
   console.log(
     Bun.inspect.table(tableRows, [
       "Model",
-      "Coding",
+      "Eng",
       "Intel",
       "Speed",
       "In/M",
@@ -862,80 +864,80 @@ async function discover(): Promise<void> {
   // ── Highlights ──
   console.log(`\n${BOLD}Highlights${RESET}`);
 
-  // Best coding for cheap (< $1/M input)
-  const cheap = candidates.filter((m) => m.pricing.inMed < 1 && m.aaCoding != null);
+  // Best engineering index under $1/M input
+  const cheap = candidates.filter((m) => m.pricing.inMed < 1 && m.aaEng != null);
   const bestCheap = cheap[0];
   if (bestCheap) {
     console.log(
-      `  Best cheap coding: ${CYAN}${bestCheap.orId}${RESET} (coding=${bestCheap.aaCoding}, ${fmtPrice(bestCheap.pricing.inMed)}/M in)`,
+      `  Best cheap engineering: ${CYAN}${bestCheap.orId}${RESET} (eng=${bestCheap.aaEng}, ${fmtPrice(bestCheap.pricing.inMed)}/M in)`,
     );
   }
 
-  // Best coding overall
-  const withCoding = candidates.filter((m) => m.aaCoding != null);
-  const bestOverall = withCoding[0];
+  // Best engineering index overall
+  const withEng = candidates.filter((m) => m.aaEng != null);
+  const bestOverall = withEng[0];
   if (bestOverall) {
-    console.log(`  Best coding overall: ${CYAN}${bestOverall.orId}${RESET} (coding=${bestOverall.aaCoding})`);
+    console.log(`  Best engineering overall: ${CYAN}${bestOverall.orId}${RESET} (eng=${bestOverall.aaEng})`);
   }
 
   // Fastest with decent quality
-  const decent = candidates.filter((m) => (m.aaCoding ?? 0) >= 25 && m.aaSpeed != null);
+  const decent = candidates.filter((m) => (m.aaEng ?? 0) >= 25 && m.aaSpeed != null);
   if (decent.length > 0) {
     decent.sort((a, b) => (b.aaSpeed ?? 0) - (a.aaSpeed ?? 0));
     const fastest = decent[0];
     if (fastest) {
       console.log(
-        `  Fastest decent quality: ${CYAN}${fastest.orId}${RESET} (${fastest.aaSpeed} tok/s, coding=${fastest.aaCoding})`,
+        `  Fastest decent quality: ${CYAN}${fastest.orId}${RESET} (${fastest.aaSpeed} tok/s, eng=${fastest.aaEng})`,
       );
     }
   }
 
-  // Best value overall: coding index per blended 3:1 dollar.
+  // Best value overall: engineering index per blended 3:1 dollar.
   const valuedModels = candidates
-    .map((m) => ({ m, v: m.aaCoding != null ? m.aaCoding / blend31(m.pricing.inMed, m.pricing.outMed) : NaN }))
+    .map((m) => ({ m, v: m.aaEng != null ? m.aaEng / blend31(m.pricing.inMed, m.pricing.outMed) : NaN }))
     .filter((x) => Number.isFinite(x.v))
     .sort((a, b) => b.v - a.v);
   const bestValue = valuedModels[0];
   if (bestValue) {
     console.log(
-      `  Best value: ${CYAN}${bestValue.m.orId}${RESET} (${bestValue.v.toFixed(0)} coding-pts per blended-$, coding=${bestValue.m.aaCoding})`,
+      `  Best value: ${CYAN}${bestValue.m.orId}${RESET} (${bestValue.v.toFixed(0)} engineering pts per blended-$, eng=${bestValue.m.aaEng})`,
     );
   }
 
   // Best value when cache reads dominate spend — long agentic sessions run
   // most prompt tokens through the cache (e.g. ~85% fleet-wide for V4 Flash).
   const cachedValued = candidates
-    .map((m) => ({ m, v: m.aaCoding != null && m.pricing.crMed > 0 ? m.aaCoding / m.pricing.crMed : NaN }))
+    .map((m) => ({ m, v: m.aaEng != null && m.pricing.crMed > 0 ? m.aaEng / m.pricing.crMed : NaN }))
     .filter((x) => Number.isFinite(x.v))
     .sort((a, b) => b.v - a.v);
   const bestCached = cachedValued[0];
   if (bestCached) {
     console.log(
-      `  Best mostly-cached value: ${CYAN}${bestCached.m.orId}${RESET} (${bestCached.v.toFixed(0)} coding pts per cache-read-$${bestCached.m.pricing.inMed > bestCached.m.pricing.crMed * 100 ? `, cache read is ${(bestCached.m.pricing.inMed / bestCached.m.pricing.crMed).toFixed(0)}x cheaper than fresh input` : ""})`,
+      `  Best mostly-cached value: ${CYAN}${bestCached.m.orId}${RESET} (${bestCached.v.toFixed(0)} engineering pts per cache-read-$${bestCached.m.pricing.inMed > bestCached.m.pricing.crMed * 100 ? `, cache read is ${(bestCached.m.pricing.inMed / bestCached.m.pricing.crMed).toFixed(0)}x cheaper than fresh input` : ""})`,
     );
   }
 
   // Cheapest models for your observed traffic mix: top 3 with a quality bar,
   // then the single cheapest regardless of quality.
-  // "Good quality" = top-third coder on today's list (rank-fraction ≥ 2/3,
-  // same rule the Coding column heat uses) — the bar moves with the frontier.
-  const codingSorted = candidates
-    .map((m) => m.aaCoding)
+  // "Good quality" = top-third engineering score on today's list (rank-fraction ≥ 2/3,
+  // same rule the Eng column heat uses) — the bar moves with the frontier.
+  const engSorted = candidates
+    .map((m) => m.aaEng)
     .filter((v): v is number => v != null)
     .sort((a, b) => a - b);
   const goodBar =
-    codingSorted.length > 0
-      ? (codingSorted[Math.min(codingSorted.length - 1, Math.ceil(((codingSorted.length - 1) * 2) / 3))] ?? 0)
+    engSorted.length > 0
+      ? (engSorted[Math.min(engSorted.length - 1, Math.ceil(((engSorted.length - 1) * 2) / 3))] ?? 0)
       : 0;
   const mixRanked = candidates
     .map((m) => ({ m, c: m.pricing.youMed }))
     .filter((x) => Number.isFinite(x.c))
     .sort((a, b) => a.c - b.c);
-  const goodCheap = mixRanked.filter((x) => (x.m.aaCoding ?? 0) >= goodBar).slice(0, 3);
+  const goodCheap = mixRanked.filter((x) => (x.m.aaEng ?? 0) >= goodBar).slice(0, 3);
   if (goodCheap.length > 0) {
-    console.log(`  Cheapest good quality (coding ≥ ${goodBar.toFixed(0)}, top third today) for your mix:`);
+    console.log(`  Cheapest good quality (eng ≥ ${goodBar.toFixed(0)}, top third today) for your mix:`);
     for (const [i, x] of goodCheap.entries()) {
-      console.log(`    ${i + 1}. ${CYAN}${x.m.orId}${RESET} ~${fmtPrice(x.c)}/mo (coding=${x.m.aaCoding?.toFixed(1)})`);
+      console.log(`    ${i + 1}. ${CYAN}${x.m.orId}${RESET} ~${fmtPrice(x.c)}/mo (eng=${x.m.aaEng?.toFixed(1)})`);
     }
   }
   const cheapestMix = mixRanked[0];
@@ -946,13 +948,13 @@ async function discover(): Promise<void> {
   }
 
   // 1M context with benchmarks
-  const bigCtx = candidates.filter((m) => m.context >= 900_000 && m.aaCoding != null);
+  const bigCtx = candidates.filter((m) => m.context >= 900_000 && m.aaEng != null);
   if (bigCtx.length > 0) {
-    bigCtx.sort((a, b) => (b.aaCoding ?? 0) - (a.aaCoding ?? 0));
+    bigCtx.sort((a, b) => (b.aaEng ?? 0) - (a.aaEng ?? 0));
     const bestCtx = bigCtx[0];
     if (bestCtx) {
       console.log(
-        `  Best 1M context: ${CYAN}${bestCtx.orId}${RESET} (coding=${bestCtx.aaCoding}, ${fmtCtx(bestCtx.context)})`,
+        `  Best 1M context: ${CYAN}${bestCtx.orId}${RESET} (eng=${bestCtx.aaEng}, ${fmtCtx(bestCtx.context)})`,
       );
     }
   }
@@ -1003,7 +1005,7 @@ async function drift(): Promise<void> {
         // AA benchmarks if available
         const b = benchmarksFor(orModel, aaLookup);
         const parts: string[] = [];
-        if (b.coding != null) parts.push(`coding=${b.coding}`);
+        if (b.eng != null) parts.push(`engineering=${b.eng}`);
         if (b.intel != null) parts.push(`intel=${b.intel}`);
         if (b.speed != null) parts.push(`speed=${b.speed.toFixed(0)}tok/s`);
         if (parts.length > 0) {
@@ -1014,20 +1016,20 @@ async function drift(): Promise<void> {
         const currentAa = findAARelease(orModel, aaModels, aaLookup);
         if (currentAa?.model_creator) {
           const currentCreator = currentAa.model_creator.id;
-          const currentCoding = b.coding ?? 0;
+          const currentEng = b.eng ?? 0;
           const currentDate = currentAa.release_date;
 
           const betterModels = aaModels
             .filter(
               (m) =>
                 m.model_creator?.id === currentCreator &&
-                (m.evaluations.artificial_analysis_coding_index ?? 0) > currentCoding &&
+                (m.evaluations.artificial_analysis_engineering_index ?? 0) > currentEng &&
                 (m.release_date ?? "") > (currentDate ?? ""),
             )
             .sort(
               (a, b) =>
-                (b.evaluations.artificial_analysis_coding_index ?? 0) -
-                (a.evaluations.artificial_analysis_coding_index ?? 0),
+                (b.evaluations.artificial_analysis_engineering_index ?? 0) -
+                (a.evaluations.artificial_analysis_engineering_index ?? 0),
             )
             .slice(0, 3);
 
@@ -1041,7 +1043,7 @@ async function drift(): Promise<void> {
               price = fmtPrice(aaPrice);
             }
             console.log(
-              `    ${YELLOW}Better?${RESET} ${bm.name} (coding=${bm.evaluations.artificial_analysis_coding_index}, ${price}/M in)`,
+              `    ${YELLOW}Better?${RESET} ${bm.name} (engineering=${bm.evaluations.artificial_analysis_engineering_index}, ${price}/M in)`,
             );
           }
         }
@@ -1391,13 +1393,13 @@ async function endpoints(): Promise<void> {
 
   // canonical_slug + embedded AA benchmarks come from the public models list.
   const canonBySlug = new Map<string, string>();
-  const benchById = new Map<string, { coding?: number; intel?: number }>();
+  const benchById = new Map<string, { eng?: number; intel?: number }>();
   try {
     for (const m of await fetchORModels()) {
       canonBySlug.set(m.id, m.canonical_slug ?? m.id);
       const aa = m.benchmarks?.artificial_analysis;
       if (aa) {
-        benchById.set(m.id, { coding: aa.coding_index, intel: aa.intelligence_index });
+        benchById.set(m.id, { eng: aa.engineering_index, intel: aa.intelligence_index });
       }
     }
   } catch {
@@ -1461,11 +1463,10 @@ async function endpoints(): Promise<void> {
     }
     for (const l of effLines(await fetchEffPricing(canon ?? r.slug))) console.log(l);
     const b = benchById.get(r.slug);
-    if (b?.coding != null || b?.intel != null) {
-      const parts = [
-        b.coding != null ? `coding=${b.coding}` : null,
-        b.intel != null ? `intel=${b.intel}` : null,
-      ].filter(Boolean);
+    if (b?.eng != null || b?.intel != null) {
+      const parts = [b.eng != null ? `engineering=${b.eng}` : null, b.intel != null ? `intel=${b.intel}` : null].filter(
+        Boolean,
+      );
       console.log(`  Benchmarks (OpenRouter-embedded): ${parts.join(" ")}`);
     }
     for (const l of routingHintLines(r.eps, zdrInfo, wl, wlScale)) console.log(l);
@@ -1541,7 +1542,7 @@ async function endpoints(): Promise<void> {
   );
 
   console.log(
-    `\n${BOLD}Per model${RESET}  ${DIM}(listed over routable non-dynamic endpoints · eff = traffic-weighted ${RANGE_LABELS[modeRange] ?? (modeRange || "today")}; eff in nets fleet cache hits, Cr med is listed cache-read)${RESET}`,
+    `\n${BOLD}Per model${RESET}  ${DIM}(listed over routable non-dynamic endpoints · eff = traffic-weighted ${RANGE_LABELS[modeRange] ?? (modeRange || "today")}; eff in nets fleet cache hits, Cr med is listed cache-read · Eng = engineering index, Intel = intelligence index)${RESET}`,
   );
   const aggTiers = {
     medIn: makeTiers(
@@ -1571,7 +1572,7 @@ async function endpoints(): Promise<void> {
     cache: makeTiers(agg.map((a) => a.eff?.weightedCacheHitRate ?? NaN)),
     vol: makeTiers(agg.map((a) => (a.eff ? a.eff.providerSummaries.reduce((t, p) => t + p.totalTokens, 0) : NaN))),
     p50: makeTiers(agg.map((a) => a.p50med)),
-    coding: makeTiers(agg.map((a) => a.bench?.coding ?? NaN)),
+    eng: makeTiers(agg.map((a) => a.bench?.eng ?? NaN)),
     intel: makeTiers(agg.map((a) => a.bench?.intel ?? NaN)),
   };
   const cell = (s: ReturnType<typeof priceStats>, f: (x: number) => string, tier: (v: number) => Tier): string =>
@@ -1596,9 +1597,9 @@ async function endpoints(): Promise<void> {
           "Cache%": wCache != null ? paint(`${(wCache * 100).toFixed(0)}%`, aggTiers.cache(wCache)) : "--",
           Vol: Number.isFinite(vol) ? paint(humanTokens(vol), aggTiers.vol(vol)) : "--",
           p50t: Number.isNaN(a.p50med) ? `${DIM}--${RESET}` : paint(a.p50med.toFixed(0), aggTiers.p50(a.p50med)),
-          Coding:
-            a.bench?.coding != null
-              ? paint(a.bench.coding.toFixed(1).padStart(5), aggTiers.coding(a.bench.coding))
+          Eng:
+            a.bench?.eng != null
+              ? paint(a.bench.eng.toFixed(1).padStart(5), aggTiers.eng(a.bench.eng))
               : `${DIM}${"".padStart(5)}${RESET}`,
           Intel:
             a.bench?.intel != null
@@ -1618,7 +1619,7 @@ async function endpoints(): Promise<void> {
         "Cache%",
         "Vol",
         "p50t",
-        "Coding",
+        "Eng",
         "Intel",
       ],
     ),
@@ -1634,20 +1635,20 @@ async function endpoints(): Promise<void> {
     `  Pooled listed in-price: ${pooledIn ? `med ${fmtPrice(pooledIn.med)}, avg ${fmtPrice(pooledIn.avg)} (${pricedN} endpoints)` : "no priced endpoints"}${dynN > 0 ? ` · ${dynN} free/dynamic excluded` : ""}`,
   );
 
-  // Value: benchmark points per median listed input-dollar (OR-embedded coding index).
+  // Value: benchmark points per median listed input-dollar (OR-embedded engineering index).
   const valued = agg
     .flatMap((a) => {
-      if (a.bench?.coding == null || !a.stIn) return [];
-      return [{ slug: a.r.slug, coding: a.bench.coding, medIn: a.stIn.med }];
+      if (a.bench?.eng == null || !a.stIn) return [];
+      return [{ slug: a.r.slug, eng: a.bench.eng, medIn: a.stIn.med }];
     })
-    .map((v) => ({ ...v, ratio: v.medIn > 0 ? v.coding / v.medIn : Infinity }))
+    .map((v) => ({ ...v, ratio: v.medIn > 0 ? v.eng / v.medIn : Infinity }))
     .sort((a, b) => b.ratio - a.ratio);
   if (valued.length >= 2) {
-    console.log(`\n${BOLD}Value (coding pts ÷ median listed-in)${RESET}`);
+    console.log(`\n${BOLD}Value (engineering pts ÷ median listed-in)${RESET}`);
     for (const v of valued) {
       const ratio = v.ratio === Infinity ? "free" : `${v.ratio.toFixed(0)} pts/$`;
       console.log(
-        `  ${CYAN}${shortModelName(v.slug)}${RESET}  coding=${v.coding.toFixed(1)}  med-in ${fmtPrice(v.medIn)}  → ${ratio}`,
+        `  ${CYAN}${shortModelName(v.slug)}${RESET}  eng=${v.eng.toFixed(1)}  med-in ${fmtPrice(v.medIn)}  → ${ratio}`,
       );
     }
   }
@@ -1921,14 +1922,15 @@ async function local(): Promise<void> {
     size_formatted: string;
     downloads: number;
     est: ModelEstimate;
-    aaCoding: number | null;
+    aaEng: number | null;
     aaIntel: number | null;
     aaQualityScore: number;
   }
 
   const ranked: RankedModel[] = [];
+  const moeFallbackScore = 20;
   for (const m of candidateRepos.values()) {
-    let aaCoding: number | null = null;
+    let aaEng: number | null = null;
     let aaIntel: number | null = null;
 
     // Try matching repo -> OR (via HF ID) -> AA
@@ -1939,7 +1941,7 @@ async function local(): Promise<void> {
         const orModel = orModels.find((o) => o.id === orId);
         if (orModel) {
           const b = benchmarksFor(orModel, aaLookup);
-          aaCoding = b.coding ?? null;
+          aaEng = b.eng ?? null;
           aaIntel = b.intel ?? null;
         }
         break;
@@ -1947,24 +1949,24 @@ async function local(): Promise<void> {
     }
 
     // Fallback: direct slug match from AA
-    if (aaCoding === null) {
+    if (aaEng === null) {
       for (const [, aa] of aaLookup) {
         const aaSlug = aa.slug.toLowerCase();
         const repoFamily = repoLower.split("/").pop()?.split("-").slice(0, 3).join("-") ?? "";
         if (aaSlug.includes(repoFamily) || repoLower.includes(aaSlug)) {
-          aaCoding = aa.evaluations?.artificial_analysis_coding_index ?? null;
+          aaEng = aa.evaluations?.artificial_analysis_engineering_index ?? null;
           aaIntel = aa.evaluations?.artificial_analysis_intelligence_index ?? null;
           break;
         }
       }
     }
 
-    // Quality score: AA coding index if available, else heuristic from size
+    // Quality score: AA engineering index if available, else heuristic from size
     let aaQualityScore: number;
-    if (aaCoding !== null) {
-      aaQualityScore = aaCoding;
+    if (aaEng !== null) {
+      aaQualityScore = aaEng;
     } else if (m.est.type === "moe") {
-      aaQualityScore = 20;
+      aaQualityScore = moeFallbackScore;
     } else {
       const sizeGB = m.size / 1e9;
       if (sizeGB > 20) aaQualityScore = 30;
@@ -1979,7 +1981,7 @@ async function local(): Promise<void> {
       size_formatted: m.size_formatted,
       downloads: m.downloads,
       est: m.est,
-      aaCoding,
+      aaEng,
       aaIntel,
       aaQualityScore,
     });
@@ -1991,12 +1993,11 @@ async function local(): Promise<void> {
 
   const fmtRanked = (m: RankedModel) => {
     const has = alreadyDownloaded.has(m.repo_id) ? ` ${GREEN}(yours)${RESET}` : "";
-    const coding =
-      m.aaCoding != null ? fmtScore(m.aaCoding, 5) : `${DIM}~${m.aaQualityScore.toFixed(0).padStart(4)}${RESET}`;
+    const eng = m.aaEng != null ? fmtScore(m.aaEng, 5) : `${DIM}~${m.aaQualityScore.toFixed(0).padStart(4)}${RESET}`;
     return {
       Repo: m.repo_id + has,
       Size: m.size_formatted,
-      Coding: coding,
+      Eng: eng,
       "tok/s": fmtEstTokPerSec(m.est),
       Headroom: `${m.est.headroomGB} GB`,
       DL: m.downloads > 1000 ? `${(m.downloads / 1000).toFixed(1)}K` : String(m.downloads),
@@ -2008,17 +2009,17 @@ async function local(): Promise<void> {
   if (dense.length > 0) {
     const rows = dense.slice(0, MAX_ROWS);
     console.log(
-      `\n${BOLD}Dense (quality)${RESET}  ${DIM}(all params active, sorted by coding benchmark, top ${rows.length})${RESET}`,
+      `\n${BOLD}Dense (quality)${RESET}  ${DIM}(all params active, sorted by Eng, size estimate where no match, top ${rows.length})${RESET}`,
     );
-    console.log(Bun.inspect.table(rows.map(fmtRanked), ["Repo", "Size", "Coding", "tok/s", "Headroom", "DL"]));
+    console.log(Bun.inspect.table(rows.map(fmtRanked), ["Repo", "Size", "Eng", "tok/s", "Headroom", "DL"]));
   }
 
   if (moe.length > 0) {
     const rows = moe.slice(0, MAX_ROWS);
     console.log(
-      `\n${BOLD}MoE (speed)${RESET}  ${DIM}(sparse active params, sorted by coding benchmark, top ${rows.length})${RESET}`,
+      `\n${BOLD}MoE (speed)${RESET}  ${DIM}(sparse active params, sorted by Eng, ~${moeFallbackScore} where no match, top ${rows.length})${RESET}`,
     );
-    console.log(Bun.inspect.table(rows.map(fmtRanked), ["Repo", "Size", "Coding", "tok/s", "Headroom", "DL"]));
+    console.log(Bun.inspect.table(rows.map(fmtRanked), ["Repo", "Size", "Eng", "tok/s", "Headroom", "DL"]));
   }
 }
 
@@ -2033,7 +2034,7 @@ interface ModelQueryResult {
   params_formatted?: string;
   downloads?: number;
   est?: ModelEstimate;
-  aaCoding?: number | null;
+  aaEng?: number | null;
   aaIntel?: number | null;
   error?: string;
 }
@@ -2106,19 +2107,19 @@ async function modelQuery(): Promise<void> {
             const orModel = orModels.find((o) => o.id === orId);
             if (orModel) {
               const b = benchmarksFor(orModel, aaLookup);
-              result.aaCoding = b.coding ?? null;
+              result.aaEng = b.eng ?? null;
               result.aaIntel = b.intel ?? null;
             }
             break;
           }
         }
         // Fallback: direct slug match
-        if (result.aaCoding == null) {
+        if (result.aaEng == null) {
           for (const [, aa] of aaLookup) {
             const aaSlug = aa.slug.toLowerCase();
             const repoFamily = repoLower.split("/").pop()?.split("-").slice(0, 3).join("-") ?? "";
             if (aaSlug.includes(repoFamily) || repoLower.includes(aaSlug)) {
-              result.aaCoding = aa.evaluations?.artificial_analysis_coding_index ?? null;
+              result.aaEng = aa.evaluations?.artificial_analysis_engineering_index ?? null;
               result.aaIntel = aa.evaluations?.artificial_analysis_intelligence_index ?? null;
               break;
             }
@@ -2149,7 +2150,7 @@ async function modelQuery(): Promise<void> {
     "tok/s": string;
     Headroom: string;
     Fit: string;
-    Coding: string;
+    Eng: string;
     DL: string;
   };
 
@@ -2162,7 +2163,7 @@ async function modelQuery(): Promise<void> {
         "tok/s": "--",
         Headroom: "--",
         Fit: "--",
-        Coding: "--",
+        Eng: "--",
         DL: "--",
       };
     }
@@ -2174,12 +2175,12 @@ async function modelQuery(): Promise<void> {
         "tok/s": "--",
         Headroom: "--",
         Fit: "--",
-        Coding: "--",
+        Eng: "--",
         DL: "--",
       };
     }
     const est = r.est;
-    const coding = r.aaCoding != null ? fmtScore(r.aaCoding) : `${DIM}--${RESET}`;
+    const eng = r.aaEng != null ? fmtScore(r.aaEng) : `${DIM}--${RESET}`;
     return {
       Model: r.repo_id,
       Size: r.size_formatted,
@@ -2187,13 +2188,15 @@ async function modelQuery(): Promise<void> {
       "tok/s": fmtEstTokPerSec(est),
       Headroom: `${est.headroomGB > 0 ? est.headroomGB : `${RED}${est.headroomGB}${RESET}`} GB`,
       Fit: fmtComfort(est.comfort),
-      Coding: coding,
+      Eng: eng,
       DL:
         r.downloads != null ? (r.downloads > 1000 ? `${(r.downloads / 1000).toFixed(1)}K` : String(r.downloads)) : "--",
     };
   });
 
-  console.log(`\n${BOLD}Model estimates for ${totalRAM} GB system${RESET}  ${DIM}(${results.length} models)${RESET}`);
+  console.log(
+    `\n${BOLD}Model estimates for ${totalRAM} GB system${RESET}  ${DIM}(${results.length} models · Eng = engineering index)${RESET}`,
+  );
   const cols = allRows[0] ? Object.keys(allRows[0]) : [];
   console.log(Bun.inspect.table(allRows, cols));
 
