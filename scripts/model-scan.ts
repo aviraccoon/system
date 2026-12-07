@@ -347,28 +347,25 @@ function joinORWithAA(orModel: ORModel, aaLookup: Map<string, AAModel>): AAModel
 
 /** OR model for an AA entry. The bare creator/slug lookup can land on the
  * family's older OR id (AA keeps the newest release under the bare slug), so
- * prefer an OR model whose embedded engineering index matches — same namespace
- * first, then a unique match anywhere, since AA and OR disagree on some
- * namespaces (meta vs meta-llama, xai vs x-ai). Direct lookup is the fallback. */
+ * prefer an OR model whose embedded engineering index matches — the only one
+ * inside the creator, else the only one anywhere, since AA and OR disagree on
+ * some namespaces (meta vs meta-llama, xai vs x-ai). A tie is no evidence for
+ * any of them, so the direct lookup stands. */
 function findORModel(bm: AAModel, orLookup: Map<string, ORModel>): ORModel | undefined {
   const creator = creatorNamespace(bm.model_creator?.name);
   const direct = orLookup.get(`${creator}/${bm.slug}`) ?? orLookup.get(bm.slug) ?? orLookup.get(bm.name);
   const eng = bm.evaluations?.artificial_analysis_engineering_index;
   if (eng == null || direct?.benchmarks?.artificial_analysis?.engineering_index === eng) return direct;
-  let unique: ORModel | undefined;
-  let ambiguous = false;
-  for (const m of orLookup.values()) {
-    if (m.benchmarks?.artificial_analysis?.engineering_index !== eng) continue;
-    if (creator && m.id.split("/")[0] === creator) return m;
-    if (unique && unique.id !== m.id) ambiguous = true;
-    else unique ??= m;
-  }
-  return ambiguous ? direct : (unique ?? direct);
+  const matches = [...orLookup.values()].filter((m) => m.benchmarks?.artificial_analysis?.engineering_index === eng);
+  const inCreator = matches.filter((m) => creator && m.id.split("/")[0] === creator);
+  if (inCreator.length === 1) return inCreator[0];
+  return matches.length === 1 ? matches[0] : direct;
 }
 
 /** AA entry describing the release OR pins: the slug join when its engineering
- * index matches OR's embedded one, else the same-creator entry carrying that
- * index (the join is the family's newest release). */
+ * index matches OR's embedded one, else the creator's only entry carrying that
+ * index (the join is the family's newest release). The creator's entries are
+ * often several releases of one family, so a tie keeps the slug join. */
 function findAARelease(orModel: ORModel, aaModels: AAModel[], aaLookup: Map<string, AAModel>): AAModel | undefined {
   const direct = joinORWithAA(orModel, aaLookup);
   const eng = orModel.benchmarks?.artificial_analysis?.engineering_index;
@@ -376,12 +373,10 @@ function findAARelease(orModel: ORModel, aaModels: AAModel[], aaLookup: Map<stri
   if (eng == null || creatorId == null || direct?.evaluations?.artificial_analysis_engineering_index === eng) {
     return direct;
   }
-  for (const m of aaModels) {
-    if (m.model_creator?.id === creatorId && m.evaluations?.artificial_analysis_engineering_index === eng) {
-      return m;
-    }
-  }
-  return direct;
+  const matches = aaModels.filter(
+    (m) => m.model_creator?.id === creatorId && m.evaluations?.artificial_analysis_engineering_index === eng,
+  );
+  return matches.length === 1 ? matches[0] : direct;
 }
 
 /** Benchmarks for one model. OR embeds AA's indices for the exact release, while
