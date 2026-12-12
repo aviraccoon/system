@@ -16,7 +16,7 @@ pi writes one JSONL log per conversation under `~/.pi/agent/sessions/<cwd-mangle
 | gaps ≥ `--report` | classified `work` (an operation or answered tool call covers it), `idle` (unexplained and ≥ `--idle`), or `unknown` (unexplained and below `--idle`), each with the rows bounding it: `assistant → user` is typically a human pause, `user → assistant` a model reply, and non-message rows show their type |
 | totals | sessions, span, active, idle — a summary line when the report covers more than one, always in JSON |
 
-A duration on the row after a gap covers that gap; a duration recorded before it does not. A tool call the previous row emitted covers the gap when the row after it answers the call.
+A duration on the row after a gap covers that gap; a duration recorded before it does not. A tool call the previous user, assistant or toolResult row emitted covers the gap when the row after it answers the call; rows whose role is not one of those three (non-message rows such as `custom` or `model_change`, `system`, other message roles) are skipped when looking for the emitting row.
 
 ## Usage
 

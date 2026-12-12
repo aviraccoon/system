@@ -174,11 +174,24 @@ export function groupLineages(files: SessionFile[]): Lineage[] {
 }
 
 /**
+ * Roles the evidence walk stops at; every other role is stepped past so the
+ * evidence on the row before it is not lost. `system`, a non-message row's
+ * type, and message rows outside this set (`custom`, `bashExecution`, ...)
+ * are all stepped past. `user` carries no evidence itself but stops the walk,
+ * so a human pause bounds the gap.
+ */
+const EVIDENCE_ROLES = new Set(["user", "assistant", "toolResult"]);
+
+/**
  * Classifies the gap between every pair of consecutive rows. A gap is work when
  * the row after it records an operation covering the gap, or when it is the run
- * of a tool call the row before it emitted; it is idle when nothing explains it
- * and it reaches `idleMinutes`; otherwise unknown. Callers filter what they
- * list; `activeMinutes` needs every gap.
+ * of a tool call the last row whose role is in `EVIDENCE_ROLES` before it emitted;
+ * it is idle when nothing explains it and it reaches `idleMinutes`; otherwise
+ * unknown. Callers filter what they list; `activeMinutes` needs every gap.
+ *
+ * The left row of a pair can be behind the row the tool call sits on: the call can
+ * be earlier than `left`, behind the rows `EVIDENCE_ROLES` steps past, so the
+ * walk looks back for it.
  */
 export function findGaps(rows: SessionRow[], idleMinutes = 15): Gap[] {
   const gaps: Gap[] = [];
@@ -189,7 +202,16 @@ export function findGaps(rows: SessionRow[], idleMinutes = 15): Gap[] {
     if (!left || !right) continue;
     const gapMs = right.time - left.time;
 
-    const evidence = workEvidence(left, right, gapMs);
+    let evidenceSource = left;
+    for (let j = i; j >= 0; j--) {
+      const row = rows[j];
+      if (!row) break;
+      if (EVIDENCE_ROLES.has(row.role)) {
+        evidenceSource = row;
+        break;
+      }
+    }
+    const evidence = workEvidence(evidenceSource, right, gapMs);
     const minutes = gapMs / 60_000;
     const kind: GapKind = evidence ? "work" : gapMs >= idleMinutes * 60_000 ? "idle" : "unknown";
     gaps.push({ start: left.time, end: right.time, minutes, kind, evidence, from: left.role, to: right.role });
@@ -201,15 +223,15 @@ export function findGaps(rows: SessionRow[], idleMinutes = 15): Gap[] {
 /**
  * Evidence that the gap is attended work. The row after the gap carries the
  * duration of the operation that produced it (a tool run or a model call); a
- * tool call answered by the row after the gap covers it too. The row before the
- * gap is not consulted: its duration describes the segment ending at it.
+ * tool call answered by the row after the gap covers it too. The evidence row's
+ * own duration is not consulted: it describes the segment ending at that row.
  */
-function workEvidence(left: SessionRow, right: SessionRow, gapMs: number): string | null {
+function workEvidence(source: SessionRow, right: SessionRow, gapMs: number): string | null {
   const toleranceMs = 60_000;
   if (right.durationMs !== null && Math.abs(gapMs - right.durationMs) <= toleranceMs) {
     return `op ${formatDuration(right.durationMs)}`;
   }
-  if (right.toolCallId !== null && left.toolCallIds.includes(right.toolCallId)) return "tool call";
+  if (right.toolCallId !== null && source.toolCallIds.includes(right.toolCallId)) return "tool call";
   return null;
 }
 

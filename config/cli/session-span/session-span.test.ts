@@ -22,6 +22,11 @@ function row(id: string, iso: string, opts: RowOptions = {}): string {
   return JSON.stringify({ type: "message", id, timestamp: iso, message });
 }
 
+/** A non-message row pi interleaves between evidence rows (custom, model_change, ...). */
+function marker(id: string, iso: string, type = "custom"): string {
+  return JSON.stringify({ type, id, timestamp: iso });
+}
+
 function sessionFile(rows: string[], opts: { cwd?: string; version?: number } = {}): string {
   const header = JSON.stringify({
     type: "session",
@@ -189,6 +194,92 @@ describe("findGaps", () => {
     ]);
 
     expect(gaps[0]).toMatchObject({ kind: "unknown", minutes: 7 });
+  });
+
+  test("reads the tool call evidence from the row that starts the gap", () => {
+    const rows = parseSessionFile(
+      "f.jsonl",
+      sessionFile([
+        row("a0", "2026-01-01T00:00:00.000Z", { role: "user" }),
+        row("a1", "2026-01-01T00:00:05.000Z", { toolCalls: ["call_1"] }),
+        row("b1", "2026-01-01T00:20:05.000Z", { role: "toolResult", toolCallId: "call_1", durationMs: 1000 }),
+      ]),
+    ).rows;
+    const gaps = findGaps(rows);
+
+    expect(gaps[1]).toMatchObject({ kind: "work", evidence: "tool call" });
+  });
+
+  test("finds the tool call evidence past non-message rows between the call and its result", () => {
+    const rows = parseSessionFile(
+      "f.jsonl",
+      sessionFile([
+        row("a1", "2026-01-01T00:00:00.000Z", { toolCalls: ["call_1"] }),
+        marker("m1", "2026-01-01T00:00:00.100Z"),
+        row("b1", "2026-01-01T00:20:00.000Z", { role: "toolResult", toolCallId: "call_1", durationMs: 1000 }),
+      ]),
+    ).rows;
+    const gaps = findGaps(rows);
+
+    expect(gaps).toHaveLength(2);
+    expect(gaps[1]).toMatchObject({ kind: "work", evidence: "tool call", from: "custom", to: "toolResult" });
+  });
+
+  test("stops at a user row between the call and its result", () => {
+    const rows = parseSessionFile(
+      "f.jsonl",
+      sessionFile([
+        row("a1", "2026-01-01T00:00:00.000Z", { toolCalls: ["call_1"] }),
+        row("u1", "2026-01-01T00:00:03.000Z", { role: "user" }),
+        row("b1", "2026-01-01T00:20:03.000Z", { role: "toolResult", toolCallId: "call_1", durationMs: 1000 }),
+      ]),
+    ).rows;
+    const gaps = findGaps(rows);
+
+    expect(gaps[1]).toMatchObject({ kind: "idle", evidence: null });
+  });
+
+  test("steps past a system row between the call and its result", () => {
+    const rows = parseSessionFile(
+      "f.jsonl",
+      sessionFile([
+        row("a1", "2026-01-01T00:00:00.000Z", { toolCalls: ["call_1"] }),
+        row("s1", "2026-01-01T00:00:03.000Z", { role: "system" }),
+        row("b1", "2026-01-01T00:20:03.000Z", { role: "toolResult", toolCallId: "call_1", durationMs: 1000 }),
+      ]),
+    ).rows;
+    const gaps = findGaps(rows);
+
+    expect(gaps[1]).toMatchObject({ kind: "work", evidence: "tool call" });
+  });
+
+  test("credits an operation recorded on the row after a non-message row", () => {
+    const rows = parseSessionFile(
+      "f.jsonl",
+      sessionFile([
+        row("a1", "2026-01-01T00:00:00.000Z", { role: "user" }),
+        marker("m1", "2026-01-01T00:00:00.100Z", "model_change"),
+        row("b1", "2026-01-01T00:10:00.000Z", { durationMs: 570_000 }),
+      ]),
+    ).rows;
+    const gaps = findGaps(rows);
+
+    expect(gaps[1]).toMatchObject({ kind: "work", evidence: "op 9.5 min" });
+  });
+
+  test("still reports unknown when the message row before a non-message row answers a different call", () => {
+    const rows = parseSessionFile(
+      "f.jsonl",
+      sessionFile([
+        row("a1", "2026-01-01T00:00:00.000Z", { toolCalls: ["call_9"] }),
+        marker("m1", "2026-01-01T00:00:05.000Z"),
+        row("b1", "2026-01-01T00:07:00.000Z", { role: "toolResult", toolCallId: "call_1", durationMs: 1000 }),
+      ]),
+    ).rows;
+    const gaps = findGaps(rows);
+
+    expect(gaps[1]).toMatchObject({ kind: "unknown", evidence: null, from: "custom", to: "toolResult" });
+    expect(gaps[1]?.minutes).toBeCloseTo(6.9, 1);
   });
 
   test("classifies gaps under the report threshold too", () => {
