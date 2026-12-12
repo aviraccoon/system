@@ -13,7 +13,7 @@
  * event hooks, context nudge, compaction reminder.
  */
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
   buildJournalContext,
   getRecentNotes,
@@ -24,6 +24,32 @@ import {
 
 /** Context usage fraction (0-1) above which the agent gets a journal nudge. */
 const CONTEXT_NUDGE_THRESHOLD = 0.7;
+/** `customType` of the injected context message, on both the injection and the survivor check. */
+const JOURNAL_CONTEXT_TYPE = "journal-context";
+
+/**
+ * Whether the injected context survived the compaction it just triggered. pi cuts at a `custom`
+ * message like any other turn start, so the cut can land on this extension's own message and keep
+ * it: the summary then starts after it, and a fresh copy would spend the whole context twice.
+ */
+function contextSurvived(branch: readonly SessionEntry[]): boolean {
+  let firstKept: string | undefined;
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i];
+    if (entry.type === "compaction") {
+      firstKept = entry.firstKeptEntryId;
+      break;
+    }
+  }
+  if (!firstKept) return false;
+
+  let inTail = false;
+  for (const entry of branch) {
+    if (entry.id === firstKept) inTail = true;
+    if (inTail && entry.type === "custom_message" && entry.customType === JOURNAL_CONTEXT_TYPE) return true;
+  }
+  return false;
+}
 
 export default function journalExtension(pi: ExtensionAPI) {
   const isSubagent = process.env.PI_SUBAGENT === "1";
@@ -71,19 +97,40 @@ export default function journalExtension(pi: ExtensionAPI) {
     }
   }
 
+  /**
+   * Rebuild the cached context from disk. pi renders a throwing handler as a red extension-error
+   * block with a stack trace, so a failed read reports one line instead and the run goes without
+   * context.
+   */
+  async function rebuildContext(ctx: ExtensionContext) {
+    try {
+      await loadContext(ctx.cwd, ctx);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      ctx.ui.notify(`Journal context could not be rebuilt: ${reason}`, "error");
+    }
+  }
+
   pi.on("session_start", async (_event, ctx) => {
     pendingContext = true;
     nudged = false;
     await loadContext(ctx.cwd, ctx);
   });
 
-  pi.on("before_agent_start", async () => {
-    if (isSubagent || !pendingContext || !cachedContext) return;
+  pi.on("before_agent_start", async (_event, ctx) => {
+    if (isSubagent || !pendingContext) return;
+    if (!cachedContext) await rebuildContext(ctx);
+    if (!cachedContext) {
+      // Nothing to inject, and retrying on every prompt would re-read the whole tree and report
+      // the same failure again: one report per session, until something rebuilds the context.
+      pendingContext = false;
+      return;
+    }
     pendingContext = false;
 
     return {
       message: {
-        customType: "journal-context",
+        customType: JOURNAL_CONTEXT_TYPE,
         content: cachedContext,
         display: false,
       },
@@ -110,9 +157,16 @@ export default function journalExtension(pi: ExtensionAPI) {
 
   pi.on("session_before_compact", async (_event, ctx) => {
     if (isSubagent || process.env.LLM_VANILLA === "1") return;
-    // Compaction can summarize the injected context away; restore it on the next run.
-    pendingContext = true;
     ctx.ui.notify("Context compacting - journal your progress!", "warning");
     return undefined;
+  });
+
+  pi.on("session_compact", async (_event, ctx) => {
+    if (isSubagent || process.env.LLM_VANILLA === "1") return;
+    if (contextSurvived(ctx.sessionManager.getBranch())) return;
+    // Restore the context on the next run, and drop the cache so that run reads the notes again:
+    // a replay would hand the session the notes from before it began.
+    pendingContext = true;
+    cachedContext = "";
   });
 }
