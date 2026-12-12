@@ -143,6 +143,20 @@ in
           # A local model also carries `zdr`: nothing leaves this machine, so no one
           # can train on, keep or read a prompt. `local` stays its own tag so a
           # policy can still demand this machine specifically.
+
+          # pi's built-in llama.cpp provider registers its models dynamically from
+          # the server, so it never appears here on its own and model-policy sees
+          # an untagged provider. This entry carries the tags; the baseUrl is only
+          # here because pi rejects a provider config with nothing but tags —
+          # requests still go to the URL /login stored, which overrides it.
+          "llama.cpp" = {
+            tags = [
+              "local"
+              "zdr"
+            ];
+            baseUrl = "http://localhost:8888/v1";
+          };
+
           lmstudio = {
             tags = [
               "local"
