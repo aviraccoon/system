@@ -420,8 +420,9 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     let calls = 0;
 
     // Extra models share the scripted provider, so they are "available" the way a real
-    // catalogue's authenticated models are, and a tag scan can tell them apart.
-    const extraModels = (options.models ?? []).map((entry) => ({ ...FAUX_MODEL, ...entry }));
+    // catalogue's authenticated models are, and a tag scan can tell them apart. The provider
+    // supplies the `api` and `baseUrl` a chat entry omits.
+    const extraModels = options.models ?? [];
 
     const provider: ExtensionFactory = (pi) => {
       pi.registerProvider(FAUX_PROVIDER, {
