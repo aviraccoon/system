@@ -45,7 +45,6 @@
     # Only keeping packages that must stay in Homebrew
     brews = [
       "agent-browser" # Headless browser (not in nixpkgs)
-      "comby" # Structural find/replace (nixpkgs broken)
       "lilypond" # Music notation (nixpkgs build fails)
       "mas" # Mac App Store CLI (macOS-specific)
       "f/mcptools/mcp" # MCP tools (custom tap)
@@ -54,7 +53,6 @@
         start_service = true;
       }
       "mise" # Runtime manager (updates frequently, avoid recompiling Rust)
-      "ollama" # LLM runtime (nixpkgs build broken)
       "opencode" # AI coding assistant
       "openfortivpn" # FortiClient VPN CLI
       "stripe" # Stripe CLI (homebrew has newer version)
@@ -115,14 +113,6 @@
         greedy = true;
       }
       {
-        name = "claude"; # AI chat
-        greedy = true;
-      }
-      {
-        name = "claude-code@latest"; # Claude Code CLI
-        greedy = true;
-      }
-      {
         name = "clop"; # Image/video/clipboard optimizer
         greedy = true;
       }
@@ -132,10 +122,6 @@
       }
       {
         name = "steamre/tools/depotdownloader"; # Steam DepotDownloader
-        greedy = true;
-      }
-      {
-        name = "devpod"; # Dev codespaces
         greedy = true;
       }
       {
@@ -180,6 +166,10 @@
       }
       {
         name = "iterm2"; # Terminal
+        greedy = true;
+      }
+      {
+        name = "keepassxc"; # Password manager
         greedy = true;
       }
       {

@@ -58,7 +58,7 @@ CLI tools are installed via Nix — full list in `~/system/modules/home-manager/
 
 On macOS, GNU variants are `gsed`/`gawk`/`ggrep`/`gfind`/`gdate`. BSD `sed` is the worst offender: `sed -i 's/foo/bar/'` on macOS treats the script as the backup-suffix argument and errors (BSD `-i` requires an explicit suffix, e.g. `sed -i ''`); use `gsed -i` or `perl -i -pe 's/.../.../'` for portable in-place edits.
 
-Prefer structural tools over regex for code structure: `ast-grep` over `rg` for function calls/imports/types, `comby` over `sed` for mechanical multi-file transforms. `shellcheck` on any shell script before committing. `hyperfine` over `time` for benchmarking.
+Prefer structural tools over regex for code structure: `ast-grep` over `rg` for function calls/imports/types. `shellcheck` on any shell script before committing. `hyperfine` over `time` for benchmarking.
 
 `rg` (ripgrep) recurses by default but does NOT show line numbers — add `-n` when you want them (e.g. to report `file:42`). No escaping in rg patterns: bare `|` and `+` mean alternation/quantifier; backslash-escaped ones are literals.
 
