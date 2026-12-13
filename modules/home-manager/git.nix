@@ -52,6 +52,7 @@
       "CLAUDE.local.md"
       "mise.local.toml"
       ".lsp/"
+      ".pi/"
     ];
   };
 }
