@@ -1,0 +1,126 @@
+{
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "chip": "Apple M4 Pro",
+    "memoryGb": 48,
+    "cores": 14,
+    "memory": {
+      "availableGb": 2.99,
+      "swapUsedGb": 10.6
+    }
+  },
+  "server": {
+    "quant": "UD-IQ4_XS",
+    "contextLength": 350000,
+    "fittedContextLength": 8192,
+    "nativeContextLength": 1048576,
+    "build": "unsloth-studio/v0.1.934-beta",
+    "slots": 4
+  },
+  "model": "unsloth/Qwen4-35B-A3B-GGUF",
+  "thinking": "none",
+  "note": "kv=f16 checkpoints=9 cram=8GiB spec-draft-max=3 requested-ctx=350000",
+  "turns": 6,
+  "maxTokens": 0,
+  "tasks": [
+    "Write a detailed guide to designing a relational schema for a multi-tenant application, covering isolation strategies, indexing, migration ordering, and the failure modes of each choice.",
+    "Explain how a modern operating system schedules threads: cover run queues, priority inversion, wakeup preemption, and how a scheduler avoids starvation, with the tradeoffs of each policy.",
+    "Write a thorough walkthrough of implementing a binary search tree with deletion: the three cases, why the two-child case needs a successor, and where implementations usually go wrong.",
+    "Describe the full lifecycle of an HTTP request from a browser address bar to a rendered page, covering DNS, connection setup, TLS, caching layers, and what each step can fail on.",
+    "Write a long explanation of how garbage collectors work: tracing versus reference counting, generational collection, write barriers, and the pause-time tradeoffs a runtime designer faces.",
+    "Give a detailed account of how a distributed system reaches consensus, walking through leader election, log replication, commit rules, and the failure cases that motivated each rule."
+  ],
+  "results": [
+    {
+      "turn": 1,
+      "promptTokens": 56,
+      "readTokens": 43,
+      "cachedTokens": 13,
+      "totalTokens": 4453,
+      "ttftMs": 412.514959,
+      "prefillRate": 145.55301684014555,
+      "decodeRate": 54.98739348960019,
+      "stoppedAtBudget": false,
+      "memory": {
+        "availableGb": 2.43,
+        "swapUsedGb": 10.18
+      }
+    },
+    {
+      "turn": 2,
+      "promptTokens": 4500,
+      "readTokens": 48,
+      "cachedTokens": 4452,
+      "totalTokens": 9232,
+      "ttftMs": 381.01750000000175,
+      "prefillRate": 242.20039054812977,
+      "decodeRate": 48.47808478549585,
+      "stoppedAtBudget": false,
+      "memory": {
+        "availableGb": 2.35,
+        "swapUsedGb": 10.4
+      }
+    },
+    {
+      "turn": 3,
+      "promptTokens": 9276,
+      "readTokens": 45,
+      "cachedTokens": 9231,
+      "totalTokens": 16357,
+      "ttftMs": 325.3335419999785,
+      "prefillRate": 216.20271166245473,
+      "decodeRate": 59.653918298532744,
+      "stoppedAtBudget": false,
+      "memory": {
+        "availableGb": 2.48,
+        "swapUsedGb": 10.3
+      }
+    },
+    {
+      "turn": 4,
+      "promptTokens": 16405,
+      "readTokens": 7174,
+      "cachedTokens": 9231,
+      "totalTokens": 24206,
+      "ttftMs": 14523.777416999976,
+      "prefillRate": 497.258872594777,
+      "decodeRate": 52.61466982797188,
+      "stoppedAtBudget": false,
+      "memory": {
+        "availableGb": 2.31,
+        "swapUsedGb": 10.2
+      }
+    },
+    {
+      "turn": 5,
+      "promptTokens": 24250,
+      "readTokens": 45,
+      "cachedTokens": 24205,
+      "totalTokens": 30622,
+      "ttftMs": 305.77979200001573,
+      "prefillRate": 227.15456101119113,
+      "decodeRate": 49.82145487328471,
+      "stoppedAtBudget": false,
+      "memory": {
+        "availableGb": 2.22,
+        "swapUsedGb": 10.24
+      }
+    },
+    {
+      "turn": 6,
+      "promptTokens": 30666,
+      "readTokens": 6461,
+      "cachedTokens": 24205,
+      "totalTokens": 35369,
+      "ttftMs": 14037.35933300003,
+      "prefillRate": 463.8008830521874,
+      "decodeRate": 46.60622157573078,
+      "stoppedAtBudget": false,
+      "memory": {
+        "availableGb": 2.99,
+        "swapUsedGb": 10.6
+      }
+    }
+  ]
+}

@@ -27,6 +27,7 @@ mise cpu              # Check custom packages for upstream updates
 | macOS system preferences | `modules/darwin/preferences.nix` |
 | Machine-specific config | `machines/<hostname>/default.nix` |
 | LLM instructions/skills | `config/llm/` |
+| Measure a model's speed | `scripts/llm/bench/` |
 | Secrets (encrypted) | `secrets/` (see @docs/secrets.md) |
 | Windows VM scripts | `config/windows/`, `scripts/win*.sh` |
 
