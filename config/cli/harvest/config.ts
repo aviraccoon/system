@@ -2,7 +2,7 @@
 // resolution (env vars, then macOS keychain). Paths injectable for tests.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { HarvestAuth } from "./api";
@@ -59,6 +59,31 @@ export const SOPS_ACCOUNT_PATH = "/run/secrets/harvest-account-id";
 
 export const CONFIG_DIR = join(homedir(), ".config", "harvest");
 export const CACHE_DIR = join(homedir(), ".cache", "harvest");
+export const BACKUP_DIR = join(homedir(), ".local", "share", "harvest", "backups");
+
+/** Timestamped default backup path in UTC. */
+export function backupPath(now: Date, dir = BACKUP_DIR): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}-${String(now.getUTCMilliseconds()).padStart(3, "0")}Z`;
+  return join(dir, `harvest-${stamp}.json`);
+}
+
+/** Write a backup file atomically, creating its directory and keeping it private. */
+export function saveBackup(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmp, path);
+  } catch (error) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // best-effort cleanup; report the original error
+    }
+    throw error;
+  }
+}
 
 function readJson<T>(path: string): T | null {
   if (!existsSync(path)) return null;

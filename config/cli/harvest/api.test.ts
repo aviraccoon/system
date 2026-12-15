@@ -37,6 +37,14 @@ describe("createClient", () => {
     expect(url.pathname).toBe("/v2/time_entries");
     expect(url.searchParams.get("user_id")).toBe("7");
     expect(url.searchParams.get("is_running")).toBe("true");
+    expect(url.searchParams.get("per_page")).toBe("2000");
+  });
+
+  test("listAll honors a per_page override", async () => {
+    const { impl, calls } = fetchStub([{ status: 200, body: { time_entries: [], total_pages: 1 } }]);
+    const client = createClient(auth, "ua", impl);
+    await client.timeEntries({ per_page: 50 });
+    expect(new URL(calls[0]?.url ?? "").searchParams.get("per_page")).toBe("50");
   });
 
   test("paginates until total_pages", async () => {

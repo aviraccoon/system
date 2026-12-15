@@ -1,8 +1,8 @@
 // Command implementations. All I/O goes through Deps so tests inject stubs.
 
-import type { HarvestClient, TimeEntry } from "./api";
+import type { HarvestClient, HarvestCompany, HarvestUser, ProjectAssignment, TimeEntry } from "./api";
 import type { Alias, HarvestCache, HarvestConfig } from "./config";
-import { isFresh } from "./config";
+import { backupPath, isFresh } from "./config";
 import {
   buildCreateEntryBody,
   clockTime,
@@ -27,7 +27,17 @@ export interface Deps {
   cache: HarvestCache;
   saveCache(next: HarvestCache): void;
   saveConfig(next: HarvestConfig): void;
+  writeBackup(path: string, content: string): void;
   now: Date;
+}
+
+interface BackupSnapshot {
+  version: 1;
+  fetchedAt: string;
+  user: HarvestUser;
+  company: HarvestCompany;
+  projectAssignments: ProjectAssignment[];
+  timeEntries: TimeEntry[];
 }
 
 export interface CmdResult {
@@ -1056,6 +1066,35 @@ export function aliasRemove(deps: Deps, name: string): CmdResult {
   deps.cfg.aliases = aliases;
   deps.saveConfig(deps.cfg);
   return { text: `removed alias ${key}`, json: { aliases } };
+}
+
+export async function cmdBackup(deps: Deps, opts: { out?: string } = {}): Promise<CmdResult> {
+  const api = deps.getApi();
+  const user = await api.me();
+  const company = await api.company();
+  const projectAssignments = await api.projectAssignments();
+  const timeEntries = await api.timeEntries({ user_id: user.id });
+  const snapshot: BackupSnapshot = {
+    version: 1,
+    fetchedAt: deps.now.toISOString(),
+    user,
+    company,
+    projectAssignments,
+    timeEntries,
+  };
+  const path = opts.out ?? backupPath(deps.now);
+  deps.writeBackup(path, `${JSON.stringify(snapshot, null, 2)}\n`);
+  const entryLabel = timeEntries.length === 1 ? "entry" : "entries";
+  const projectLabel = projectAssignments.length === 1 ? "project" : "projects";
+  return {
+    text: `wrote ${path} (${timeEntries.length} time ${entryLabel}, ${projectAssignments.length} ${projectLabel})`,
+    json: {
+      path,
+      fetchedAt: snapshot.fetchedAt,
+      timeEntries: timeEntries.length,
+      projectAssignments: projectAssignments.length,
+    },
+  };
 }
 
 export async function cmdWhoami(deps: Deps): Promise<CmdResult> {

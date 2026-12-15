@@ -44,6 +44,7 @@ Override `vault`, `item`, or the field names if your 1Password item differs. `ho
 | `harvest alias acme "Acme Website" Development` | set an alias (task optional) |
 | `harvest alias -r acme` | remove an alias |
 | `harvest whoami` | auth check: user, timer mode, cache state |
+| `harvest backup [--out <path>]` | write a JSON snapshot of time entries, projects, company, and user (default `~/.local/share/harvest/backups/`) |
 
 Project and task matches are fuzzy (name, code, or client; a number is an id), and ambiguous or missing matches print candidates with ids. The `client / project` form `harvest projects` prints is accepted as-is. Entry lists lead each line with the entry id, so `edit`/`delete` take it directly. An alias without a task leaves the task to each `start`/`log`; a project with only one task needs no task argument.
 

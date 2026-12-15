@@ -11,6 +11,7 @@ import {
   isAliasListForm,
   parseCli,
 } from "./harvest";
+import { apiStub, makeDeps } from "./test-support";
 
 describe("parseCli", () => {
   test("positionals and flags", () => {
@@ -61,6 +62,12 @@ describe("parseCli", () => {
     expect(parseCli(["edit", "10", "--before", "20"]).before).toBe("20");
     expect(parseCli(["edit", "10", "--after", "20"]).after).toBe("20");
     expect(() => parseCli(["log", "1", "x", "--before", "2"])).toThrow(/Unknown option/);
+  });
+
+  test("backup accepts --out", () => {
+    expect(parseCli(["backup", "--out", "/tmp/b.json"]).out).toBe("/tmp/b.json");
+    expect(parseCli(["backup"]).out).toBeUndefined();
+    expect(() => parseCli(["status", "--out", "x"])).toThrow(/Unknown option/);
   });
 
   test("audit range flags parse and validate", () => {
@@ -156,6 +163,12 @@ describe("helpText", () => {
     expect(text).toContain("--after <entry-id>");
   });
 
+  test("backup help lists --out", () => {
+    const text = helpText(parseCli(["backup", "--help"]));
+    expect(text).toContain("usage: harvest backup [--out FILE]");
+    expect(text).toContain("--out <path>");
+  });
+
   test("bare --help lists every command and points at per-command help", () => {
     const text = helpText(parseCli(["--help"]));
     expect(text).toContain("usage: harvest [<command>]");
@@ -166,12 +179,29 @@ describe("helpText", () => {
     expect(text).toContain("start <project> [<task>] [-n text] [--offset DUR]");
     expect(text).toContain("today [--conceal] [--group-by DIM]");
     expect(text).toContain("day <yyyy-mm-dd> [--conceal] [--group-by DIM]");
+    expect(text).toContain("backup [--out FILE]");
     expect(text).not.toContain("hide money amounts");
   });
 
   test("no help flag means no help text", () => {
     expect(helpText(parseCli(["resume"]))).toBeNull();
     expect(helpText(parseCli(["status", "--conceal"]))).toBeNull();
+  });
+});
+
+describe("handler backup", () => {
+  test("passes --out to cmdBackup", async () => {
+    const api = apiStub({
+      me: [{ id: 7, first_name: "A", last_name: "B", email: "a@b.c" }],
+      company: [{ wants_timestamp_timers: false }],
+      projectAssignments: [[]],
+      timeEntries: [[]],
+    });
+    const { deps, backups } = makeDeps(api);
+    const handler = handlerFor("backup");
+    if (!handler) throw new Error("missing backup handler");
+    await handler.run(deps, [], parseCli(["backup", "--out", "/tmp/b.json"]));
+    expect(backups[0]?.path).toBe("/tmp/b.json");
   });
 });
 

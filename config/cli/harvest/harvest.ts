@@ -25,6 +25,7 @@ import {
   aliasSet,
   type CmdResult,
   cmdAudit,
+  cmdBackup,
   cmdDay,
   cmdDelete,
   cmdEdit,
@@ -41,7 +42,7 @@ import {
   cmdWhoami,
   type Deps,
 } from "./commands";
-import { DEFAULT_USER_AGENT, loadCache, loadConfig, resolveAuth, saveCache, saveConfig } from "./config";
+import { DEFAULT_USER_AGENT, loadCache, loadConfig, resolveAuth, saveBackup, saveCache, saveConfig } from "./config";
 
 const FLAGS: FlagSpec[] = [
   {
@@ -133,6 +134,13 @@ const FLAGS: FlagSpec[] = [
     synopsis: "[--conceal]",
     usage: "--conceal",
     help: "hide money amounts",
+  },
+  {
+    key: "out",
+    type: "string",
+    synopsis: "[--out FILE]",
+    usage: "--out <path>",
+    help: "write the backup to this file",
   },
   { key: "json", type: "boolean", global: true, synopsis: "", usage: "--json", help: "machine-readable output" },
   { key: "help", type: "boolean", short: "h", global: true, synopsis: "", usage: "-h, --help", help: "this help" },
@@ -310,6 +318,13 @@ const COMMANDS: CommandSpec<Deps, CmdResult, Cli>[] = [
     summary: "auth check: user, timer mode, cache state",
     handler: { min: 0, max: 0, run: async (deps) => cmdWhoami(deps) },
   },
+  {
+    name: "backup",
+    args: "backup",
+    summary: "write a JSON snapshot of time entries, projects, company, and user",
+    flags: ["out"],
+    handler: { min: 0, max: 0, run: async (deps, _p, cli) => cmdBackup(deps, { out: cli.out }) },
+  },
 ];
 
 const SPEC: CliSpec<Deps, CmdResult, Cli> = {
@@ -341,6 +356,7 @@ interface Cli {
   offset?: string;
   before?: string;
   after?: string;
+  out?: string;
   remove: boolean;
   force: boolean;
   groupBy?: "project" | "task" | "note";
@@ -376,6 +392,7 @@ function toCli(parsed: ParsedCli): Cli {
     task: stringValue(values.task),
     before: stringValue(values.before),
     after: stringValue(values.after),
+    out: stringValue(values.out),
     offset: stringValue(values.offset),
     remove: values.remove === true,
     force: values.force === true,
@@ -452,6 +469,7 @@ function makeDeps(): Deps {
     cache,
     saveCache: (next) => saveCache(next),
     saveConfig: (next) => saveConfig(next),
+    writeBackup: (path, content) => saveBackup(path, content),
     now,
   };
 }

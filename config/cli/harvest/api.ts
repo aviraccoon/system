@@ -132,7 +132,7 @@ export function createClient(auth: HarvestAuth, userAgent: string, fetchImpl: ty
     const out: T[] = [];
     let page = 1;
     for (;;) {
-      const merged: QueryParams = { ...params, page, per_page: 100 };
+      const merged: QueryParams = { ...params, page, per_page: params.per_page ?? 2000 };
       const qs = new URLSearchParams();
       for (const [k, v] of Object.entries(merged)) {
         if (v !== undefined) qs.set(k, String(v));

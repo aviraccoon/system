@@ -64,10 +64,16 @@ export function apiStub(script: Partial<Record<keyof HarvestClient, unknown[]>>)
 export function makeDeps(
   api: HarvestClient,
   cfg: HarvestConfig = { aliases: {} },
-): { deps: Deps; caches: HarvestCache[]; configs: HarvestConfig[] } {
+): {
+  deps: Deps;
+  caches: HarvestCache[];
+  configs: HarvestConfig[];
+  backups: { path: string; content: string }[];
+} {
   const cache: HarvestCache = {};
   const caches: HarvestCache[] = [];
   const configs: HarvestConfig[] = [];
+  const backups: { path: string; content: string }[] = [];
   return {
     deps: {
       getApi: () => api,
@@ -78,9 +84,11 @@ export function makeDeps(
         Object.assign(cache, next);
       },
       saveConfig: (next) => configs.push(JSON.parse(JSON.stringify(next))),
+      writeBackup: (path, content) => backups.push({ path, content }),
       now: new Date(2026, 8, 15, 10, 0), // Tuesday 10:00 local
     },
     caches,
     configs,
+    backups,
   };
 }
