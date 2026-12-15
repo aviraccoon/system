@@ -64,6 +64,28 @@
             substituteInPlace src/socket.c --replace-fail "listen(s, 1)" "listen(s, 128)"
           '';
         });
+
+        # 2026-12-15: nixpkgs 26.11's default .NET SDKs pull in a VMR
+        # source-built runtime that is not cached on aarch64-darwin and
+        # roslyn-ls takes it as a build input. Use the binary SDKs for
+        # roslyn-ls until the defaults resolve to them.
+        roslyn-ls =
+          let
+            dcp = prev.dotnetCorePackages;
+            sdkNames = [
+              "sdk_8_0"
+              "sdk_9_0"
+              "sdk_10_0"
+              "sdk_11_0"
+            ];
+            binarySdks = nixpkgs.lib.genAttrs sdkNames (name: dcp."${name}-bin");
+          in
+          if nixpkgs.lib.any (name: dcp.${name}.drvPath != binarySdks.${name}.drvPath) sdkNames then
+            prev.roslyn-ls.override {
+              dotnetCorePackages = dcp // binarySdks;
+            }
+          else
+            throw "roslyn-ls: default .NET SDKs already resolve to their binary variants; delete the roslyn-ls overlay from flake.nix";
       };
 
       # Unstable packages for when stable is too outdated
