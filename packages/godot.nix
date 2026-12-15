@@ -15,7 +15,7 @@ stdenvNoCC.mkDerivation {
   inherit version;
 
   src = fetchurl {
-    url = "https://github.com/godotengine/godot/releases/download/${version}-stable/Godot_v${version}-stable_macos.universal.zip";
+    url = "https://github.com/godotengine/godot/releases/download/${version}-stable/Godot_v${version}-stable_macos.arm64.zip";
     inherit sha256;
   };
 

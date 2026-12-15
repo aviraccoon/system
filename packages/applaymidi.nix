@@ -9,11 +9,11 @@
 
 stdenvNoCC.mkDerivation rec {
   pname = "applaymidi";
-  version = "1.12";
+  version = "1.21";
 
   src = fetchurl {
     url = "https://github.com/benwiggy/APPlayMIDI/releases/download/v${version}/APPlayMIDI.app.zip";
-    sha256 = "1m4kd1710md97vn0iwlyfz3bfx90pxr4q69dzc4m1qwx0fnbddqq";
+    sha256 = "0qnbzilnh3ljbndwppckh304hp7h1gg1q6f06ghpz04hw0n032xr";
   };
 
   nativeBuildInputs = [ unzip ];

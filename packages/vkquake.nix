@@ -9,11 +9,11 @@
 
 stdenvNoCC.mkDerivation rec {
   pname = "vkquake";
-  version = "1.34.0";
+  version = "1.38.0";
 
   src = fetchurl {
     url = "https://github.com/MacSourcePorts/MSPBuildSystem/releases/download/vkQuake_${version}/vkQuake-${version}.dmg";
-    sha256 = "074byzig16g76a2vh77kdr20plh1ynyk3750qv0wak2wsvj23qs2";
+    sha256 = "0icy7dycbva24ikp81cz4ds8v270imn6axdcd0d7sndynzk45j6k";
   };
 
   dontUnpack = true;

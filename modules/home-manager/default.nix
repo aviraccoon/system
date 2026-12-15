@@ -12,11 +12,11 @@ let
   # Custom macOS packages not in nixpkgs (only evaluated on Darwin)
   applaymidi = if isDarwin then pkgs.callPackage ../../packages/applaymidi.nix { } else null;
   trenchbroom = if isDarwin then pkgs.callPackage ../../packages/trenchbroom.nix { } else null;
-  godot-4-7 =
+  godot-4-8 =
     if isDarwin then
       pkgs.callPackage ../../packages/godot.nix {
-        version = "4.7.2";
-        sha256 = "0gm67cxrmancr4dzw30vy9rgp5g6qhkmdjv05zbfj2vj3pij92n5";
+        version = "4.8";
+        sha256 = "12l6y7v3m279rxszy6sv308zx9xhq1zfqp49zmr5cyf07dkxivnz";
       }
     else
       null;
@@ -78,7 +78,7 @@ let
   customApps = lib.optionals isDarwin [
     applaymidi
     trenchbroom
-    godot-4-7
+    godot-4-8
     vkquake
   ];
 

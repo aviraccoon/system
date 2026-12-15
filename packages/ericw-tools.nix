@@ -9,11 +9,11 @@
 
 stdenvNoCC.mkDerivation rec {
   pname = "ericw-tools";
-  version = "2.0.0-alpha10";
+  version = "2.0.0-alpha11";
 
   src = fetchurl {
     url = "https://github.com/ericwa/ericw-tools/releases/download/${version}/${pname}-${version}-Darwin.zip";
-    sha256 = "1p12hwfym5g92iyh15w9y8y8bj1vcbq5mss7zyfgbpx4aw03n28l";
+    sha256 = "0ca5a3aangn9yrvr4m5akvy183gx618xcf1z6ybkcki303xncnxw";
   };
 
   nativeBuildInputs = [ unzip ];

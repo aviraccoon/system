@@ -9,11 +9,11 @@
 
 stdenvNoCC.mkDerivation rec {
   pname = "trenchbroom";
-  version = "2025.4";
+  version = "2026.2";
 
   src = fetchurl {
     url = "https://github.com/TrenchBroom/TrenchBroom/releases/download/v${version}/TrenchBroom-macOS-arm64-v${version}-Release.zip";
-    sha256 = "14676w4qj5q11bffn7wmf5n9a3kdp45dkbivm5g50d4527ibr3pq";
+    sha256 = "0pyv9g3hfxbpswpc6bg1z16yzr00pjp4gfnnb3vflppf9i0g2p2a";
   };
 
   nativeBuildInputs = [ unzip ];
