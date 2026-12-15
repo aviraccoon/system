@@ -1,6 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelHandling } from "./model-tags";
-import { formatRoute, onwardFrom, type Route, rankRoutes, sortRoutes } from "./route-catalog";
+import {
+  compactEndpointLabel,
+  compareRoutes,
+  formatRoute,
+  onwardFrom,
+  pricePerMillion,
+  type Route,
+  rankRoutes,
+  routeLabel,
+  routeReference,
+  sortRoutes,
+  zdrMark,
+} from "./route-catalog";
 
 function route(overrides: Partial<Route> = {}): Route {
   return {
@@ -139,6 +151,14 @@ describe("rankRoutes", () => {
     expect(rankRoutes([noCacheTier, cached])[0].route.id).toBe("no-cache");
     expect(rankRoutes([noCacheTier, cached], undefined, shares)[0].route.id).toBe("cached");
   });
+
+  test("a down route ranks after every up route, whatever its score", () => {
+    const down = route({ id: "down", up: false, outputPerM: 0.01, tokensPerSecond: 900 });
+    const up = route({ id: "up", outputPerM: 10, tokensPerSecond: 1 });
+    expect(rankRoutes([down, up]).map((row) => row.route.id)).toEqual(["up", "down"]);
+    expect(sortRoutes([down, up]).map((row) => row.id)).toEqual(["up", "down"]);
+    expect(compareRoutes(down, up)).toBeGreaterThan(0);
+  });
 });
 
 describe("onwardFrom", () => {
@@ -245,5 +265,108 @@ describe("formatRoute", () => {
 
   test("a zero cache rate prints as zero, because it is a real price", () => {
     expect(formatRoute(route({ cacheReadPerM: 0 }))).toMatch(/\$0\.200\/\$0\.600\/\$0\.000/);
+  });
+
+  test("speed, its window, TTFT and context are always printed", () => {
+    const line = formatRoute(
+      route({ tokensPerSecond: 113.4, speedWindow: "30m", ttftMs: 607, contextLength: 1_048_576 }),
+    );
+    expect(line).toContain("113 t/s 30m");
+    expect(line).toContain("607ms");
+    expect(line).toContain("1.0M");
+  });
+
+  test("a slow TTFT switches to seconds and absent metrics print as dashes", () => {
+    const slow = formatRoute(route({ ttftMs: 1348.5, contextLength: 128_000 }));
+    expect(slow).toContain("1.3s");
+    expect(slow).toContain("128k");
+    const blind = formatRoute(route());
+    expect(blind).toMatch(/- +- +-/);
+  });
+
+  test("a speed with no window is printed without one", () => {
+    expect(formatRoute(route({ tokensPerSecond: 45 }))).toContain("45 t/s");
+    expect(formatRoute(route({ tokensPerSecond: 45 }))).not.toContain("45 t/s 30m");
+  });
+
+  test("an endpoint row prints its compact label and data-policy mark instead of the full tag", () => {
+    const line = formatRoute(
+      route({
+        id: "acme/model-a",
+        provider: "Acme",
+        quant: "fp8",
+        pin: "acme/fp8/priority",
+        zdrEligible: true,
+      }),
+    );
+    expect(line).toContain("acme/model-a~priority zdr");
+    expect(line).not.toContain("acme/fp8/priority");
+  });
+
+  test("safety retention, ineligibility, unknown eligibility and a down endpoint are marked", () => {
+    const base = { id: "acme/model", pin: "acme/fp8" };
+    expect(formatRoute(route({ ...base, zdrEligible: true, safetyRetention: true }))).toContain("acme/model zdr-sr");
+    expect(formatRoute(route({ ...base, zdrEligible: false }))).toContain("acme/model no-zdr");
+    expect(formatRoute(route({ ...base, zdrEligible: undefined }))).toContain("acme/model zdr?");
+    expect(formatRoute(route({ ...base, zdrEligible: true, up: false }))).toContain("acme/model zdr DOWN");
+  });
+});
+
+describe("endpoint labels and policy marks", () => {
+  test("the compact label drops the provider slug and quantization segments", () => {
+    expect(compactEndpointLabel("acme/model-a", "acme/fp8/priority")).toBe("acme/model-a~priority");
+    expect(compactEndpointLabel("acme/model-a", "beta/us")).toBe("acme/model-a~us");
+    expect(compactEndpointLabel("acme/model-a", "beta/spot/flex")).toBe("acme/model-a~spot/flex");
+    expect(compactEndpointLabel("acme/model-a", "acme/fp8")).toBe("acme/model-a");
+    expect(compactEndpointLabel("acme/model-a", "acme")).toBe("acme/model-a");
+  });
+
+  test("routeLabel uses the id for model routes and the compact label for pinned endpoints", () => {
+    expect(routeLabel({ id: "host/model-a" })).toBe("host/model-a");
+    expect(routeLabel({ id: "acme/model", pin: "acme/fp8/flex" })).toBe("acme/model~flex");
+  });
+
+  test("routeReference names source, model and full endpoint for notices", () => {
+    expect(routeReference({ source: "acme", id: "host/model-a" })).toBe("host/model-a");
+    expect(routeReference({ source: "gateway", id: "acme/model", pin: "acme/fp8/flex" })).toBe(
+      "gateway/acme/model pinned acme/fp8/flex",
+    );
+  });
+
+  test("zdrMark is absent for routes without an endpoint pin", () => {
+    expect(zdrMark({})).toBeUndefined();
+    expect(zdrMark({ pin: "acme/fp8", zdrEligible: true })).toBe("zdr");
+  });
+});
+
+describe("pricePerMillion", () => {
+  test("converts per-token strings and rejects unusable values", () => {
+    expect(pricePerMillion("0.000000112")).toBeCloseTo(0.112, 6);
+    expect(pricePerMillion("0")).toBe(0);
+    expect(pricePerMillion(undefined)).toBeUndefined();
+    expect(pricePerMillion("  ")).toBeUndefined();
+    expect(pricePerMillion("dynamic")).toBeUndefined();
+    expect(pricePerMillion("-1")).toBeUndefined();
+  });
+});
+
+describe("compareRoutes", () => {
+  test("breaks ties on id, then endpoint pin, then provider", () => {
+    expect(compareRoutes(route({ id: "a" }), route({ id: "b" }))).toBeLessThan(0);
+    expect(compareRoutes(route({ id: "a", pin: "x/fp8" }), route({ id: "a", pin: "y/fp8" }))).toBeLessThan(0);
+    expect(
+      compareRoutes(
+        route({ id: "a", pin: "x/fp8", provider: "Acme" }),
+        route({ id: "a", pin: "x/fp8", provider: "Beta" }),
+      ),
+    ).toBeLessThan(0);
+  });
+
+  test("a pin tie-break keeps two endpoints of one model deterministic", () => {
+    const ranked = rankRoutes([
+      route({ id: "m", pin: "beta/fp8", provider: "Beta", outputPerM: 1, tokensPerSecond: 100 }),
+      route({ id: "m", pin: "alpha/fp8", provider: "Alpha", outputPerM: 1, tokensPerSecond: 100 }),
+    ]);
+    expect(ranked.map((row) => row.route.pin)).toEqual(["alpha/fp8", "beta/fp8"]);
   });
 });

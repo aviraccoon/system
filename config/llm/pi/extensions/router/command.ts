@@ -7,7 +7,7 @@
  */
 
 import type { Route } from "../shared/route-catalog";
-import type { RouteSource } from "./sources/types";
+import type { RouteQuery, RouteSource } from "./sources/types";
 
 export interface CollectedRoutes {
   routes: Route[];
@@ -15,11 +15,8 @@ export interface CollectedRoutes {
   failures: string[];
 }
 
-export interface CollectOptions {
-  /** Bypass every source's cache. */
-  fresh?: boolean;
-  signal?: AbortSignal;
-}
+/** Every query option is passed to every source; each source uses what it needs. */
+export type CollectOptions = RouteQuery;
 
 export async function collectRoutes(
   sources: readonly RouteSource[],

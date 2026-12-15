@@ -52,6 +52,14 @@ describe("routesForModel", () => {
   test("an unrelated model matches nothing", () => {
     expect(routesForModel(routes, "other-model-x")).toEqual([]);
   });
+
+  test("an endpoint route matches by its full model id and by its checkpoint suffix", () => {
+    const endpointRoutes = [
+      route({ id: "acme/model-alpha", model: "model-alpha", source: "gateway", pin: "acme/fp8" }),
+    ];
+    expect(routesForModel(endpointRoutes, "acme/model-alpha")).toHaveLength(1);
+    expect(routesForModel(endpointRoutes, "gateway/model-alpha")).toHaveLength(1);
+  });
 });
 
 describe("bestRouteForModel", () => {
@@ -105,6 +113,59 @@ describe("bestRouteForModel", () => {
   test("when nothing is zdr there is no automatic pick", () => {
     const routes = [route({ id: "only", handling: reading })];
     expect(bestRouteForModel(routes, "model-alpha")).toBeUndefined();
+  });
+
+  const endpointRoute = (overrides: Partial<Route> = {}) =>
+    route({
+      id: "acme/model-alpha",
+      model: "model-alpha",
+      source: "gateway",
+      provider: "Acme",
+      handling: undefined,
+      pin: "acme/fp8",
+      zdrEligible: true,
+      safetyRetention: false,
+      ...overrides,
+    });
+
+  test("an endpoint-pinned ZDR route without a handling record competes for the pick", () => {
+    const routes = [
+      endpointRoute({ tokensPerSecond: 500, outputPerM: 0.1 }),
+      route({ id: "host/model-alpha", source: "a", tokensPerSecond: 10, outputPerM: 1 }),
+    ];
+    expect(bestRouteForModel(routes, "acme/model-alpha")?.pin).toBe("acme/fp8");
+  });
+
+  test("a non-ZDR or unknown-ZDR endpoint is never picked automatically", () => {
+    const nonZdr = endpointRoute({ zdrEligible: false, tokensPerSecond: 500 });
+    const unknown = endpointRoute({ zdrEligible: undefined, pin: "beta/fp8", tokensPerSecond: 500 });
+    expect(bestRouteForModel([nonZdr], "acme/model-alpha")).toBeUndefined();
+    expect(bestRouteForModel([unknown], "acme/model-alpha")).toBeUndefined();
+  });
+
+  test("a safety-retention endpoint is never picked automatically", () => {
+    const routes = [
+      endpointRoute({ safetyRetention: true, tokensPerSecond: 500 }),
+      endpointRoute({ pin: "beta/fp8", tokensPerSecond: 10 }),
+    ];
+    expect(bestRouteForModel(routes, "acme/model-alpha")?.pin).toBe("beta/fp8");
+  });
+
+  test("a non-standard endpoint tier is never picked automatically", () => {
+    const routes = [
+      endpointRoute({ tier: "priority", tokensPerSecond: 500 }),
+      endpointRoute({ pin: "beta/fp8", tokensPerSecond: 10 }),
+    ];
+    expect(bestRouteForModel(routes, "acme/model-alpha")?.pin).toBe("beta/fp8");
+  });
+
+  test("a down route is never picked automatically", () => {
+    const routes = [
+      endpointRoute({ up: false, tokensPerSecond: 500 }),
+      endpointRoute({ pin: "beta/fp8", up: true, tokensPerSecond: 10 }),
+    ];
+    expect(bestRouteForModel(routes, "acme/model-alpha")?.pin).toBe("beta/fp8");
+    expect(bestRouteForModel([endpointRoute({ up: false })], "acme/model-alpha")).toBeUndefined();
   });
 });
 
@@ -201,6 +262,110 @@ describe("pickAtStartup", () => {
     const { pick, events } = picker({ apply: async () => false });
     expect(await pickAtStartup(pick)).toBeUndefined();
     expect(events).toContain("router: could not switch to host/model-alpha");
+  });
+
+  test("the same model with a new endpoint pin is applied and names source, model and endpoint", async () => {
+    const endpoint = route({
+      id: "acme/model-alpha",
+      model: "model-alpha",
+      source: "gateway",
+      pin: "acme/fp8/priority",
+      handling: undefined,
+      zdrEligible: true,
+    });
+    const { pick, applied, events } = picker({
+      current: { id: "acme/model-alpha", provider: "gateway" },
+      fetchRoutes: async () => [endpoint],
+    });
+    expect((await pickAtStartup(pick))?.pin).toBe("acme/fp8/priority");
+    expect(applied).toEqual(["acme/model-alpha"]);
+    expect(events).toContain("router: gateway/acme/model-alpha pinned acme/fp8/priority (fresh)");
+  });
+
+  test("the active pin on the same model is left alone", async () => {
+    const endpoint = route({
+      id: "acme/model-alpha",
+      model: "model-alpha",
+      source: "gateway",
+      pin: "acme/fp8/priority",
+      handling: undefined,
+      zdrEligible: true,
+    });
+    const { pick, applied } = picker({
+      current: { id: "acme/model-alpha", provider: "gateway", pin: "acme/fp8/priority" },
+      fetchRoutes: async () => [endpoint],
+    });
+    expect(await pickAtStartup(pick)).toBeUndefined();
+    expect(applied).toEqual([]);
+  });
+
+  test("a different active pin on the same model switches endpoints", async () => {
+    const endpoint = route({
+      id: "acme/model-alpha",
+      model: "model-alpha",
+      source: "gateway",
+      pin: "acme/fp8/priority",
+      handling: undefined,
+      zdrEligible: true,
+    });
+    const { pick, applied } = picker({
+      current: { id: "acme/model-alpha", provider: "gateway", pin: "beta/fp8" },
+      fetchRoutes: async () => [endpoint],
+    });
+    expect((await pickAtStartup(pick))?.pin).toBe("acme/fp8/priority");
+    expect(applied).toEqual(["acme/model-alpha"]);
+  });
+
+  test("an endpoint pin that switches the model names source, model and endpoint", async () => {
+    const endpoint = route({
+      id: "acme/model-alpha",
+      model: "model-alpha",
+      source: "gateway",
+      pin: "acme/fp8/priority",
+      handling: undefined,
+      zdrEligible: true,
+    });
+    const { pick, events } = picker({
+      current: { id: "acme/model-alpha", provider: "other" },
+      fetchRoutes: async () => [endpoint],
+    });
+    expect((await pickAtStartup(pick))?.pin).toBe("acme/fp8/priority");
+    expect(events).toContain("router: gateway/acme/model-alpha pinned acme/fp8/priority (fresh)");
+  });
+
+  test("a pinned route failure names source, model and endpoint", async () => {
+    const endpoint = route({
+      id: "acme/model-alpha",
+      model: "model-alpha",
+      source: "gateway",
+      pin: "acme/fp8/priority",
+      handling: undefined,
+      zdrEligible: true,
+    });
+    const { pick, events } = picker({
+      fetchRoutes: async () => [endpoint],
+      apply: async () => false,
+    });
+    expect(await pickAtStartup(pick)).toBeUndefined();
+    expect(events).toContain("router: could not switch to gateway/acme/model-alpha pinned acme/fp8/priority");
+  });
+
+  test("a supplied sameModel check decides whether the route is already active", async () => {
+    const endpoint = route({
+      id: "acme/model-alpha",
+      model: "model-alpha",
+      source: "gateway",
+      pin: "acme/fp8/priority",
+      handling: undefined,
+      zdrEligible: true,
+    });
+    const { pick, applied } = picker({
+      current: { id: "acme/model-alpha", provider: "other", pin: "acme/fp8/priority" },
+      sameModel: () => true,
+      fetchRoutes: async () => [endpoint],
+    });
+    expect(await pickAtStartup(pick)).toBeUndefined();
+    expect(applied).toEqual([]);
   });
 
   test("a continued session or a non-interactive mode fetches nothing", async () => {

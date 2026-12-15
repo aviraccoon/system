@@ -2,10 +2,10 @@
  * Opper's model catalogue: the HTTP read and the mapping to route rows and pi
  * model definitions. No pi imports, so the mapping is testable on its own.
  *
- * Every Opper model id names a route, so a selected model fixes the host that
- * serves it: there is no endpoint pool behind it and nothing for a request
- * hook to pin. The catalogue is also the only honest source for these prices:
- * OpenRouter's listing for the same host lags or disagrees.
+ * A concrete route id (`host/model`) fixes the host that serves it, so selecting
+ * it pins the provider. Opper also exposes bare model ids (pools) where Opper
+ * picks a provider itself; those are wired as pin-less routes beside the
+ * concrete ones. The catalogue is also the only honest source for these prices.
  *
  * The query keeps the training and logging filters, so those two are settled before a
  * route arrives. What a host records about moderation and onward reading is carried on
@@ -15,14 +15,15 @@
 import { EU_MEMBER_STATES } from "../../shared/geo";
 import type { AccessState, ModelHandling, ModerationState } from "../../shared/model-tags";
 import { readCache, writeCache } from "../../shared/or-catalog";
-import type { PiModel, Route } from "../../shared/route-catalog";
-import { sortRoutes } from "../../shared/route-catalog";
+import { type PiModel, pricePerMillion, type Route, sortRoutes } from "../../shared/route-catalog";
 import type { RouteSource } from "./types";
 
 const BASE = "https://api.opper.ai/v3/models";
+const POOLS_URL = "https://api.opper.ai/v3/compat/models?type=pool";
 const QUERY = "type=llm&inference_location=EU&training=no&logging=none&include=performance";
 const PAGE_SIZE = 200;
 const CACHE_NAME = "opper-models";
+const POOLS_CACHE_NAME = "opper-pools";
 const CACHE_TTL_MS = 1000 * 60 * 60;
 
 /** When a fetched catalogue stops being valid: an hour, or the first row's
@@ -84,6 +85,33 @@ export interface OpperPage {
   next_offset?: number;
 }
 
+/** A bare-name pool row from `/v3/compat/models?type=pool`. */
+export interface OpperPool {
+  id: string;
+  context_length?: number;
+  pricing?: { prompt?: string; completion?: string; input_cache_read?: string };
+  architecture?: { input_modalities?: string[] };
+  opper?: {
+    display_name?: string;
+    kind?: string;
+    type?: string;
+    members?: string[];
+    capabilities?: string[];
+    max_output_tokens?: number;
+    reasoning?: { supported?: string[]; default?: string };
+    zdr?: {
+      logging?: boolean | null;
+      moderation?: boolean | null;
+      caching?: boolean | null;
+      training?: boolean | null;
+      subprocessors?: boolean | null;
+    };
+    region?: string;
+    country?: string;
+    gdpr_residency?: string;
+  };
+}
+
 function firstPrice(value: number[] | undefined): number | undefined {
   const price = value?.[0];
   return typeof price === "number" && Number.isFinite(price) && price >= 0 ? price : undefined;
@@ -129,6 +157,9 @@ export function toRoute(item: OpperItem): Route | undefined {
     discountEndsAt: campaign?.ends_at,
     priceNote: windowNote(item.recurring_price_windows),
     tokensPerSecond: item.performance?.tokens_per_second,
+    speedWindow: "1d",
+    ttftMs: item.performance?.ttft_ms,
+    contextLength: item.context_window,
   };
 }
 
@@ -197,6 +228,93 @@ function accessOf(value: boolean | null | undefined): AccessState {
   return "unrecorded";
 }
 
+/** Pool compliance is the all-members summary; third-party access is not part of
+ * it, so it stays unrecorded and no pool can qualify for an automatic pick. */
+function poolHandling(pool: OpperPool): ModelHandling {
+  const z = pool.opper?.zdr;
+  return {
+    inferenceLocation: pool.opper?.region ?? pool.opper?.gdpr_residency,
+    trainsOnPrompts: z?.training !== false,
+    retainsPrompts: z?.logging !== false,
+    moderation: z?.moderation === false ? "off" : z?.moderation === true ? "on" : "unrecorded",
+    subprocessors: accessOf(z?.subprocessors),
+    thirdParty: "unrecorded",
+  };
+}
+
+function buildPool(pool: OpperPool): { route: Route; handling: ModelHandling } | undefined {
+  if (pool.opper?.kind !== "pool") return undefined;
+  if (pool.opper.type !== undefined && pool.opper.type !== "llm") return undefined;
+  const members = pool.opper.members ?? [];
+  if (members.length === 0) return undefined;
+  const inputPerM = pricePerMillion(pool.pricing?.prompt);
+  const outputPerM = pricePerMillion(pool.pricing?.completion);
+  if (inputPerM === undefined || outputPerM === undefined) return undefined;
+  const handling = poolHandling(pool);
+  return {
+    handling,
+    route: {
+      id: pool.id,
+      model: pool.id,
+      source: "opper",
+      provider: `pool (${members.length})`,
+      country: pool.opper.region,
+      handling,
+      inputPerM,
+      outputPerM,
+      cacheReadPerM: pricePerMillion(pool.pricing?.input_cache_read),
+      contextLength: pool.context_length,
+      speedWindow: "1d",
+    },
+  };
+}
+
+/** Pin-less Opper pool routes: selecting the bare id lets Opper choose a member. */
+export function toPoolRoutes(pools: OpperPool[]): Route[] {
+  return pools.map((pool) => buildPool(pool)?.route).filter((route): route is Route => route !== undefined);
+}
+
+/** Pi model definitions for the usable pools; the bare id is callable as-is. */
+export function toPoolPiModels(pools: OpperPool[]): PiModel[] {
+  const byId = new Map<string, PiModel>();
+  for (const pool of pools) {
+    const built = buildPool(pool);
+    if (!built) continue;
+    const contextWindow = pool.context_length ?? 0;
+    if (contextWindow <= 0) continue;
+    const modalities = (pool.architecture?.input_modalities ?? ["text"]).filter(
+      (modality): modality is "text" | "image" => modality === "text" || modality === "image",
+    );
+    const route = built.route;
+    byId.set(route.id, {
+      id: route.id,
+      name: `${pool.opper?.display_name ?? route.id} (pool)`,
+      reasoning:
+        pool.opper?.reasoning !== undefined ||
+        (pool.opper?.capabilities ?? []).some((capability) => capability === "reasoning" || capability === "thinking"),
+      input: modalities.length > 0 ? modalities : ["text"],
+      cost: {
+        input: route.inputPerM,
+        output: route.outputPerM,
+        cacheRead: route.cacheReadPerM ?? route.inputPerM,
+        cacheWrite: 0,
+      },
+      contextWindow,
+      maxTokens: pool.opper?.max_output_tokens ?? Math.min(contextWindow, 65536),
+      handling: built.handling,
+    });
+  }
+  return [...byId.values()];
+}
+
+export function usablePools(rows: unknown): OpperPool[] {
+  if (!Array.isArray(rows)) return [];
+  return rows.filter((row): row is OpperPool => {
+    if (typeof row !== "object" || row === null) return false;
+    return typeof (row as { id?: unknown }).id === "string";
+  });
+}
+
 /** Keep only rows the mapping can use; a malformed row must not take the whole
  * catalogue down. */
 export function usableItems(rows: unknown): OpperItem[] {
@@ -252,6 +370,36 @@ export async function fetchOpperCatalogue(
   return items;
 }
 
+/** The pools catalogue, cached for an hour like the concrete catalogue. */
+export async function fetchOpperPools(
+  options: { fresh?: boolean; signal?: AbortSignal; log?: OpperLog } = {},
+): Promise<OpperPool[]> {
+  const { fresh = false, signal, log } = options;
+  if (!fresh) {
+    const pools = cachedPoolItems();
+    if (pools !== undefined) {
+      log?.info(`Using cached Opper pools (${pools.length})`);
+      return pools;
+    }
+  }
+  log?.info("Fetching Opper pools");
+  let response: Response;
+  try {
+    response = await fetch(POOLS_URL, { headers: { accept: "application/json" }, signal });
+  } catch (error) {
+    throw new Error(`Opper pools request failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!response.ok) throw new Error(`Opper pools request failed: ${response.status}`);
+  const body = (await response.json()) as { data?: unknown };
+  const pools = usablePools(body.data);
+  if (pools.length === 0) {
+    log?.warn("Opper pools returned no routes");
+    return [];
+  }
+  writeCache(POOLS_CACHE_NAME, { pools, expiresAt: Date.now() + CACHE_TTL_MS });
+  return pools;
+}
+
 /** pi model definitions for the whole catalogue, de-duplicated by id because a
  * page boundary can repeat a row. */
 export function toPiModels(items: OpperItem[]): PiModel[] {
@@ -274,7 +422,22 @@ export function toRoutes(items: OpperItem[]): Route[] {
  * passed. */
 export function cachedRoutes(): Route[] | undefined {
   const models = cachedItems();
-  return models === undefined ? undefined : toRoutes(models);
+  if (models === undefined) return undefined;
+  const pools = cachedPoolItems() ?? [];
+  return sortRoutes([...toRoutes(models), ...toPoolRoutes(pools)]);
+}
+
+function cachedPoolItems(): OpperPool[] | undefined {
+  const cached = readCache<{ pools: OpperPool[]; expiresAt?: number }>(POOLS_CACHE_NAME, CACHE_TTL_MS);
+  if (
+    cached === null ||
+    !Array.isArray(cached.pools) ||
+    cached.pools.length === 0 ||
+    (cached.expiresAt ?? 0) <= Date.now()
+  ) {
+    return undefined;
+  }
+  return cached.pools;
 }
 
 function cachedItems(): OpperItem[] | undefined {
@@ -297,8 +460,27 @@ export const opper: RouteSource = {
     name: "Opper",
     baseUrl: "https://api.opper.ai/v3/compat",
     api: "openai-completions",
-    models: async () => toPiModels(await fetchOpperCatalogue()),
+    models: async () => {
+      const { items, pools } = await loadCatalogue();
+      return [...toPiModels(items), ...toPoolPiModels(pools)];
+    },
   },
-  routes: async (options = {}) => toRoutes(await fetchOpperCatalogue(options)),
+  routes: async (options = {}) => {
+    const { items, pools } = await loadCatalogue(options);
+    return sortRoutes([...toRoutes(items), ...toPoolRoutes(pools)]);
+  },
   cached: cachedRoutes,
 };
+
+async function loadCatalogue(
+  options: { fresh?: boolean; signal?: AbortSignal; log?: OpperLog } = {},
+): Promise<{ items: OpperItem[]; pools: OpperPool[] }> {
+  const [items, pools] = await Promise.all([
+    fetchOpperCatalogue(options),
+    fetchOpperPools(options).catch((error) => {
+      options.log?.warn(`Opper pools unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      return [] as OpperPool[];
+    }),
+  ]);
+  return { items, pools };
+}

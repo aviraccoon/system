@@ -10,7 +10,7 @@
 
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { zdrState } from "../shared/model-tags";
-import { type Route, rankRoutes } from "../shared/route-catalog";
+import { type Route, rankRoutes, routeReference } from "../shared/route-catalog";
 import type { MixShares } from "../shared/session-workload";
 
 /** Why pi started the session. */
@@ -37,12 +37,18 @@ export function standardTier(routes: readonly Route[]): Route[] {
   return routes.filter((route) => route.tier === undefined);
 }
 
-/** Routes whose host records nothing that would let content leave: no training, no
- * retention, no subprocessor or third-party reads, and no unrecorded answer. An
- * automatic pick never lands on anything else, whatever the project's policy allows:
- * reaching such a host is a person's decision, not a startup step nobody watched. */
+/** Routes an automatic pick may land on. A route with recorded handling must be
+ * clean on every axis; an endpoint-pinned route must be ZDR-eligible and not use
+ * Safety Retention, the same split as `zdr` vs `zdr-safety`. An automatic pick
+ * never lands on anything else: reaching such a host is a person's decision. */
 function zdrRoutes(routes: readonly Route[]): Route[] {
-  return routes.filter((route) => zdrState(route.handling) === "clean");
+  return routes.filter(
+    (route) =>
+      route.up !== false &&
+      (route.pin === undefined
+        ? zdrState(route.handling) === "clean"
+        : route.zdrEligible === true && route.safetyRetention !== true),
+  );
 }
 
 export function bestRouteForModel(routes: readonly Route[], modelId: string, shares?: MixShares): Route | undefined {
@@ -55,8 +61,11 @@ export interface StartupPick {
   /** Stored preference, read behind the gate so a non-interactive start does no
    * I/O. */
   autoPick: () => boolean;
-  /** The session's current model. */
-  current: { id: string; provider: string };
+  /** The session's current model, and the endpoint pin active on it when one is. */
+  current: { id: string; provider: string; pin?: string };
+  /** Whether applying the route leaves the session's model unchanged, when the
+   * caller can resolve the target provider itself. */
+  sameModel?(route: Route): boolean;
   fetchRoutes(): Promise<Route[]>;
   /** Whatever is cached, without waiting on a fetch. */
   cachedRoutes(): Route[] | undefined;
@@ -83,11 +92,15 @@ export async function pickAtStartup(pick: StartupPick): Promise<Route | undefine
 
   const best = bestRouteForModel(routes, pick.current.id, routes.length > 0 ? pick.shares?.() : undefined);
   if (!best) return undefined;
-  if (best.source === pick.current.provider && best.id === pick.current.id) return undefined;
+  const sameModel = pick.sameModel
+    ? pick.sameModel(best)
+    : best.source === pick.current.provider && best.id === pick.current.id;
+  const samePin = best.pin === undefined || best.pin === pick.current.pin;
+  if (sameModel && samePin) return undefined;
   if (!(await pick.apply(best))) {
-    pick.notify(`router: could not switch to ${best.id}`, "warning");
+    pick.notify(`router: could not switch to ${routeReference(best)}`, "warning");
     return undefined;
   }
-  pick.notify(`router: ${best.id} (${fresh ? "fresh" : "cached"})`, "info");
+  pick.notify(`router: ${routeReference(best)} (${fresh ? "fresh" : "cached"})`, "info");
   return best;
 }

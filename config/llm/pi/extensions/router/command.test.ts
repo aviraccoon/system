@@ -66,4 +66,27 @@ describe("collectRoutes", () => {
     await collectRoutes([recording]);
     expect(seen).toEqual([true, false]);
   });
+
+  test("credential, model and log context reach every source", async () => {
+    const received: unknown[] = [];
+    const recording: RouteSource = {
+      id: "rec",
+      title: "rec",
+      routes: async (options) => {
+        received.push({
+          current: options?.current,
+          key: await options?.apiKey?.("acme"),
+          logged: Boolean(options?.log),
+        });
+        return [route()];
+      },
+    };
+    const log = { info: () => {}, warn: () => {} };
+    await collectRoutes([recording], {
+      current: { id: "host/model-a", provider: "acme" },
+      apiKey: async () => "secret",
+      log,
+    });
+    expect(received).toEqual([{ current: { id: "host/model-a", provider: "acme" }, key: "secret", logged: true }]);
+  });
 });

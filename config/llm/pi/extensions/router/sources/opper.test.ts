@@ -10,15 +10,32 @@ import {
   cacheExpiry,
   canonicalModel,
   fetchOpperCatalogue,
+  fetchOpperPools,
   isTokenPriced,
   type OpperItem,
+  type OpperPool,
+  opper,
   toHandling,
   toPiModel,
   toPiModels,
+  toPoolPiModels,
+  toPoolRoutes,
   toRoute,
   toRoutes,
   usableItems,
+  usablePools,
 } from "./opper";
+
+async function expectRejects(promise: Promise<unknown>, message: string): Promise<void> {
+  let rejected = false;
+  try {
+    await promise;
+  } catch (error) {
+    rejected = true;
+    expect(error instanceof Error ? error.message : String(error)).toContain(message);
+  }
+  expect(rejected).toBe(true);
+}
 
 function item(overrides: Partial<OpperItem> = {}): OpperItem {
   return {
@@ -245,6 +262,304 @@ describe("tiers and campaigns", () => {
   });
 });
 
+describe("route stats, timing and context", () => {
+  test("carries the one-day window, TTFT and context window onto the route", () => {
+    const route = toRoute(item({ context_window: 1_048_576, performance: { tokens_per_second: 45, ttft_ms: 610 } }));
+    expect(route?.tokensPerSecond).toBe(45);
+    expect(route?.speedWindow).toBe("1d");
+    expect(route?.ttftMs).toBe(610);
+    expect(route?.contextLength).toBe(1_048_576);
+  });
+
+  test("missing performance leaves the timing fields unset", () => {
+    const route = toRoute(item({ performance: undefined }));
+    expect(route?.tokensPerSecond).toBeUndefined();
+    expect(route?.ttftMs).toBeUndefined();
+    expect(route?.speedWindow).toBe("1d");
+    expect(route?.contextLength).toBe(1000);
+  });
+});
+
+describe("Pool routes", () => {
+  function pool(overrides: Partial<OpperPool> = {}): OpperPool {
+    return {
+      id: "model-alpha",
+      context_length: 131_072,
+      pricing: { prompt: "0.000001", completion: "0.000004", input_cache_read: "0.0000001" },
+      architecture: { input_modalities: ["text", "image", "video"] },
+      opper: {
+        display_name: "Model Alpha",
+        kind: "pool",
+        type: "llm",
+        members: ["host/model-alpha", "other/model-alpha"],
+        capabilities: ["text", "tools", "reasoning"],
+        max_output_tokens: 16_384,
+        reasoning: { supported: ["high"] },
+        zdr: { logging: false, moderation: false, training: false, subprocessors: false, caching: true },
+        region: "EU",
+      },
+      ...overrides,
+    };
+  }
+
+  test("maps a bare pool id to a pin-less route with worst-case price and aggregate handling", () => {
+    const [route] = toPoolRoutes([pool()]);
+    expect(route).toMatchObject({
+      id: "model-alpha",
+      model: "model-alpha",
+      source: "opper",
+      provider: "pool (2)",
+      country: "EU",
+      contextLength: 131_072,
+      speedWindow: "1d",
+    });
+    expect(route.inputPerM).toBeCloseTo(1, 6);
+    expect(route.outputPerM).toBeCloseTo(4, 6);
+    expect(route.cacheReadPerM).toBeCloseTo(0.1, 6);
+    expect(route.quant).toBeUndefined();
+    expect(route.tier).toBeUndefined();
+    expect(route.pin).toBeUndefined();
+    expect(route.handling).toEqual({
+      inferenceLocation: "EU",
+      trainsOnPrompts: false,
+      retainsPrompts: false,
+      moderation: "off",
+      subprocessors: "none",
+      thirdParty: "unrecorded",
+    });
+    expect(onwardFrom(route.handling)).toBe("unknown");
+  });
+
+  test("pool handling fails closed when the all-members summary omits an answer", () => {
+    const [route] = toPoolRoutes([
+      pool({
+        opper: {
+          ...pool().opper,
+          zdr: { logging: null, moderation: null, training: null, subprocessors: null },
+          region: undefined,
+          gdpr_residency: "EU",
+        },
+      }),
+    ]);
+    expect(route.handling).toEqual({
+      inferenceLocation: "EU",
+      trainsOnPrompts: true,
+      retainsPrompts: true,
+      moderation: "unrecorded",
+      subprocessors: "unrecorded",
+      thirdParty: "unrecorded",
+    });
+  });
+
+  test("pool handling maps a reading subprocessor and routine moderation", () => {
+    const [route] = toPoolRoutes([
+      pool({
+        opper: {
+          ...pool().opper,
+          zdr: { logging: true, moderation: true, training: true, subprocessors: true },
+        },
+      }),
+    ]);
+    expect(route.handling).toMatchObject({
+      trainsOnPrompts: true,
+      retainsPrompts: true,
+      moderation: "on",
+      subprocessors: "reads",
+    });
+  });
+
+  test("skips non-pool, non-llm, empty and unpriced pool rows", () => {
+    const routes = toPoolRoutes([
+      pool({ opper: { ...pool().opper, kind: "model" } }),
+      pool({ opper: { ...pool().opper, type: "embedding" } }),
+      pool({ opper: { ...pool().opper, members: [] } }),
+      pool({ opper: { ...pool().opper, members: undefined } }),
+      pool({ pricing: { prompt: "", completion: "0.000001" } }),
+      pool({ pricing: { prompt: "0.000001", completion: "dynamic" } }),
+    ]);
+    expect(routes).toEqual([]);
+  });
+
+  test("a pool model definition carries price, context, capabilities and handling", () => {
+    const [model] = toPoolPiModels([pool()]);
+    expect(model).toMatchObject({
+      id: "model-alpha",
+      name: "Model Alpha (pool)",
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 131_072,
+      maxTokens: 16_384,
+    });
+    expect(model?.cost.input).toBeCloseTo(1, 6);
+    expect(model?.cost.output).toBeCloseTo(4, 6);
+    expect(model?.cost.cacheRead).toBeCloseTo(0.1, 6);
+    expect(model?.cost.cacheWrite).toBe(0);
+    expect(model?.handling?.thirdParty).toBe("unrecorded");
+  });
+
+  test("pool model defaults cover missing display name, modalities, max output and reasoning", () => {
+    const [model] = toPoolPiModels([
+      pool({
+        architecture: undefined,
+        context_length: 1000,
+        opper: {
+          ...pool().opper,
+          display_name: undefined,
+          capabilities: [],
+          reasoning: undefined,
+          max_output_tokens: undefined,
+        },
+      }),
+    ]);
+    expect(model?.name).toBe("model-alpha (pool)");
+    expect(model?.reasoning).toBe(false);
+    expect(model?.input).toEqual(["text"]);
+    expect(model?.maxTokens).toBe(1000);
+  });
+
+  test("a pool with no context window has no pi model, while its route still lists", () => {
+    expect(toPoolPiModels([pool({ context_length: 0 })])).toEqual([]);
+    expect(toPoolRoutes([pool({ context_length: 0 })])).toHaveLength(1);
+  });
+
+  test("a pool with capabilities thinking counts as reasoning without a reasoning block", () => {
+    const [model] = toPoolPiModels([
+      pool({ opper: { ...pool().opper, reasoning: undefined, capabilities: ["thinking"] } }),
+    ]);
+    expect(model?.reasoning).toBe(true);
+  });
+
+  test("usablePools keeps only rows with an id", () => {
+    expect(usablePools([null, { name: "no id" }, pool()])).toHaveLength(1);
+    expect(usablePools(undefined)).toEqual([]);
+  });
+
+  test("pool cache serves on the next read and refetches when fresh", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opper-pools-cache-"));
+    process.env.OR_CATALOG_CACHE_DIR = dir;
+    const realFetch = globalThis.fetch;
+    let calls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      calls++;
+      expect(String(input)).toBe("https://api.opper.ai/v3/compat/models?type=pool");
+      return new Response(JSON.stringify({ data: [pool()] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      expect(await fetchOpperPools()).toHaveLength(1);
+      expect(await fetchOpperPools()).toHaveLength(1);
+      expect(calls).toBe(1);
+      expect(await fetchOpperPools({ fresh: true })).toHaveLength(1);
+      expect(calls).toBe(2);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.OR_CATALOG_CACHE_DIR;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("pool fetch failures reject and an empty payload warns", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opper-pools-cache-"));
+    process.env.OR_CATALOG_CACHE_DIR = dir;
+    const realFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = (async () => {
+        throw new Error("offline");
+      }) as unknown as typeof fetch;
+      await expectRejects(fetchOpperPools(), "pools request failed: offline");
+
+      globalThis.fetch = (async () => new Response("no", { status: 503 })) as unknown as typeof fetch;
+      await expectRejects(fetchOpperPools(), "pools request failed: 503");
+
+      const warnings: string[] = [];
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch;
+      expect(await fetchOpperPools({ fresh: true, log: { info: () => {}, warn: (m) => warnings.push(m) } })).toEqual(
+        [],
+      );
+      expect(warnings.some((warning) => warning.includes("no routes"))).toBe(true);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.OR_CATALOG_CACHE_DIR;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("cached routes include cached pools and drop expired ones", () => {
+    const dir = mkdtempSync(join(tmpdir(), "opper-pools-cache-"));
+    process.env.OR_CATALOG_CACHE_DIR = dir;
+    const realCacheDir = process.env.OR_CATALOG_CACHE_DIR;
+    try {
+      writeCache("opper-models", { models: [item()], expiresAt: Date.now() + 60_000 });
+      writeCache("opper-pools", { pools: [pool()], expiresAt: Date.now() + 60_000 });
+      expect(
+        cachedRoutes()
+          ?.map((route) => route.id)
+          .sort(),
+      ).toEqual(["host/model-a", "model-alpha"]);
+
+      writeCache("opper-pools", { pools: [pool()], expiresAt: Date.now() - 1_000 });
+      expect(cachedRoutes()?.map((route) => route.id)).toEqual(["host/model-a"]);
+    } finally {
+      if (realCacheDir === undefined) delete process.env.OR_CATALOG_CACHE_DIR;
+      else process.env.OR_CATALOG_CACHE_DIR = realCacheDir;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the source returns concrete and pin-less pool routes and models from both catalogues", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opper-source-"));
+    process.env.OR_CATALOG_CACHE_DIR = dir;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/v3/compat/models?type=pool")) {
+        return new Response(JSON.stringify({ data: [pool()] }), { status: 200 });
+      }
+      if (url.includes("/v3/models")) {
+        return new Response(JSON.stringify({ models: [item()], has_more: false }), { status: 200 });
+      }
+      throw new Error(`unexpected url ${url}`);
+    }) as unknown as typeof fetch;
+    try {
+      const routes = await opper.routes({ fresh: true });
+      expect(routes.map((route) => route.id).sort()).toEqual(["host/model-a", "model-alpha"]);
+      const models = await opper.provider?.models();
+      expect(models?.map((model) => model.id).sort()).toEqual(["host/model-a", "model-alpha"]);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.OR_CATALOG_CACHE_DIR;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a failing pool fetch warns and leaves the concrete routes intact", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "opper-source-"));
+    process.env.OR_CATALOG_CACHE_DIR = dir;
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/v3/compat/models?type=pool")) return new Response("no", { status: 503 });
+      if (url.includes("/v3/models")) {
+        return new Response(JSON.stringify({ models: [item()], has_more: false }), { status: 200 });
+      }
+      throw new Error(`unexpected url ${url}`);
+    }) as unknown as typeof fetch;
+    const warnings: string[] = [];
+    try {
+      const routes = await opper.routes({
+        fresh: true,
+        log: { info: () => {}, warn: (message) => warnings.push(message) },
+      });
+      expect(routes.map((route) => route.id)).toEqual(["host/model-a"]);
+      expect(warnings.some((warning) => warning.includes("pools unavailable"))).toBe(true);
+    } finally {
+      globalThis.fetch = realFetch;
+      delete process.env.OR_CATALOG_CACHE_DIR;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("provider ownership", () => {
   test("an EU-owned host is kept", () => {
     expect(toPiModel(item({ provider: { display_name: "Host", owner_country: "SI" } }))).toBeDefined();
@@ -336,7 +651,7 @@ describe("fetchOpperCatalogue", () => {
         status: 200,
       })) as unknown as typeof fetch;
 
-    await expect(fetchOpperCatalogue()).rejects.toThrow("did not advance");
+    await expectRejects(fetchOpperCatalogue(), "did not advance");
     rmSync(dir, { recursive: true, force: true });
   });
 

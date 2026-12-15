@@ -1,98 +1,100 @@
 # router
 
-`/router` opens a picker over every route the configured routers offer, ranked
-by what a million tokens costs at this machine's own token mix and by measured
-throughput. Enter applies the highlighted route to the session; the choice lasts
-that session.
+`/router` opens one ranked, searchable picker over the available routes. Enter
+applies the highlighted route to the session; an endpoint route also pins one
+upstream endpoint for the session.
 
 ```
 /router
 ```
 
-There are no arguments: the picker lists every route and its filter is the only
-narrowing. Rows from every configured router appear in one list, so two hosts for
-the same checkpoint can be compared without switching tools. `Esc` closes;
-outside the TUI the current order is printed instead.
+Rows from every source share one list, so hosts for the same checkpoint compare
+without switching tools. `Esc` closes; outside the TUI `/router` prints the
+current view.
 
-The provider key comes from `llm-key opper` through `auth.json`. Without it the
-picker still lists routes, and Enter reports `could not switch`.
+## Rows
 
-## Session start
-
-A fresh session fetches the catalogue once, ranks the standard-tier routes
-serving the checkpoint it already chose, and switches to the best one, reporting
-the pick with `fresh` or `cached`. The fetch blocks the first prompt for at most
-its timeout; when it yields nothing the cached catalogue is used, and when that
-is empty the configured model stays. Resume, fork, and non-interactive runs never
-pick, and a route that is already active stays silent. The pick keeps the
-checkpoint and may change the router, so an explicit `--model` still starts on
-its own model, served by whichever router ranks best.
-
-A row is one selectable pin:
+A row is one selectable route:
 
 ```
-opper       acme                  DE   fp8              $0.200/$0.600/$0.005              -     acme/model-alpha
-opper       acme-two              NL   fp8    flex      $0.150/$0.600/$0.002  -50% list $0.300/$1.200 until 12-12  -     acme-two/model-alpha
+source-a    acme                  DE   fp8              $0.200/$0.600/$0.005              -     600ms   45 t/s 1d    131k   acme/model-alpha
+source-b    Acme Host             NL   fp8    priority  $0.112/$0.336/$0.003              sub?  607ms   113 t/s 30m  1.0M   acme/model-alpha~priority zdr
+source-a    pool (3)              EU   ?                $0.180/$0.720/     -              sub?  -       -            128k   model-alpha
 ```
 
-Router, host, host country, quantization, tier, input/output/cache-read price per
-million, any campaign (its list rates and end date), who else may read the
-prompt, and the id to call. `-` in the cache column means the route lists no
-cache tier, which is not a free one.
+The columns are source, host, host country, quantization, tier, input,
+output and cache-read price per million, any campaign, onward access, median
+time to first token, median throughput with its measurement window, context
+window, and the id to call. `-` means no cache tier or an unreported value; a
+route without a cache tier bills cached tokens at its input rate.
 
-The column before the id answers one question: can something other than the host
-you are naming read what you send? `-` means the catalogue records that nothing
-else can, `sub?` means it was never recorded, and `sub!` means a subprocessor or
-third party may. That question is separate from where inference runs: a host can
-be inside the EU and still hand content onward, so a route reading `sub!` fails a
-`zdr` requirement even with `eu` present.
+The onward cell answers whether anything besides the named host can read the
+prompt: `-` recorded none, `sub?` never recorded, `sub!` a subprocessor or third
+party may.
+
+An endpoint row is labelled `model~suffix`: the provider and quant are already
+in their columns, so the suffix keeps the rest of the endpoint tag. Its policy
+mark is `zdr`, `zdr-sr` (ZDR-eligible, may retain flagged prompts), `no-zdr` or
+`zdr?` when the policy list could not be read. `DOWN` marks an endpoint not
+serving. A bare model id is a pin-less route where the source chooses the host;
+its provider cell reads `pool (N)`.
 
 ## Keys
 
 | Key | Effect |
 |-----|--------|
-| type | filter on id, host or checkpoint |
+| type | filter on id, host, checkpoint or endpoint tag |
 | `↑` `↓` `PgUp` `PgDn` `Home` `End` | move |
-| `Enter` | apply the highlighted route |
+| `Enter` | apply the highlighted route, or choose `clear pin` |
 | `Tab` | order by score, then price, then speed |
-| `Ctrl+A` | every router, then one at a time |
+| `Ctrl+A` | every source, then one source at a time |
 | `Ctrl+T` | every service tier, not just standard |
 | `Ctrl+R` | refetch every catalogue, bypassing the cache |
-| `Ctrl+P` | turn the startup pick on or off; the choice is stored |
+| `Ctrl+P` | turn the startup pick on or off |
 | `Esc` | clear the filter, then close |
 | `Backspace` `Ctrl+U` | delete a character, clear the filter |
 
-View toggles last for the rest of the process; the auto-pick choice is stored.
+When a pin is stored, the picker starts with a `clear pin` row.
 
-## How the order is decided
+## Session start
 
-Price is the cost of a million tokens at this machine's mix, read from the pi
-session files: cached reads dominate, so a route without a cache tier pays for
-them at its input rate and ranks accordingly. Speed is the router's own measured
-throughput for the route.
+A fresh interactive session fetches the catalogues once, ranks the
+standard-tier routes for its current checkpoint, and switches to the best one,
+reporting `fresh` or `cached`. The fetch is bounded by a timeout; without fresh
+or cached routes the configured model stays. Resume, fork, reload and
+non-interactive runs do not pick.
 
-The two are combined as a weighted harmonic mean of ratios against the best
-route in the list, which stops a several-times-dearer route from winning by
-being slightly faster. A route with no measured throughput scores zero on speed
-rather than the slowest measured value, so an unmeasured host cannot win on
-price alone.
+Automatic picks take only routes with clean handling; an endpoint row must be
+ZDR-eligible and not use safety retention. Non-standard tiers are skipped. A
+route already active stays silent, while the same model with a new endpoint pin
+still applies that pin.
+
+An endpoint pin is stored as a `router-pin` session entry and restored from the
+current branch on session start, so reload, resume and fork keep it as they keep
+a model. The pin is scoped to one model and stays stored while another model is
+active; the footer shows `pin <endpoint tag>` only when the pinned model is
+current.
+
+## Ordering
+
+Price is a million tokens at this machine's own mix from the pi session files,
+so cached reads count heavily. Speed is the p50 throughput the catalogue reports
+over the window on the row. A weighted harmonic mean of both ratios ranks the
+list; an unmeasured route scores zero on speed. Down routes sort after every up
+route.
 
 ## Limits
 
-- Registration is the policy: only routes a source accepts reach the list. For
-  Opper that is EU inference, no training, no logging and an EU-owned host. What a
-  host records about onward reading does not filter the list: a route whose
-  subprocessors or a third party may read is kept and marked `sub!`, and one that
-  never answered is kept with `sub?`. The automatic pick is narrower than the list
-  and takes only a route the catalogue records as clean on every axis.
-- The Opper catalogue is cached under `~/.cache/model-scan/` for at most an hour,
-  and expires earlier at the first published price change. A price that moves
-  inside that window is ranked on the cached number until the entry expires.
-- Opper publishes one-day medians that include time to first token; OpenRouter
-  publishes rolling percentiles. Compare medians with medians, and read the
-  window each number came from before trusting a gap.
-- A tier row is hidden unless `Ctrl+T` is on, because a flex price and a standard
-  price are not the same service.
-- The mouse wheel moves the highlighted row one row per event, stopping at the
-  ends. Mouse events reach the dialog only in fullscreen mode, the only renderer
-  that turns on terminal mouse tracking.
+- A source can drop a route before it reaches the list, so a missing host or
+  endpoint does not always mean the provider could not serve it.
+- A pin is strict: fallbacks are off and required parameters are enforced, so a
+  pinned endpoint that is down or lacks a parameter the request sends fails
+  instead of routing around it.
+- A model that asserts ZDR refuses a non-ZDR endpoint. Safety-retention rows can
+  be picked by hand but are not auto-picked. A provider data-policy refusal
+  raises a warning naming the pin; clear it with the `clear pin` row.
+- The pin belongs to one model and is stored in the session; a child pi process
+  starts unpinned.
+- Catalogues are cached snapshots; `Ctrl+R` refetches. Throughput windows differ
+  by source and are labelled on each row.
+- The mouse wheel works only in fullscreen mode.

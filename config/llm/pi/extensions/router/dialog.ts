@@ -8,7 +8,7 @@
  */
 
 import type { DialogKey } from "../shared/dialog-keys";
-import { formatRoute, type Route, rankRoutes } from "../shared/route-catalog";
+import { compareRoutes, formatRoute, type Route, rankRoutes, upRank } from "../shared/route-catalog";
 import { costForMix, type MixShares } from "../shared/session-workload";
 import { ROUTER_SHORTCUTS } from "./shortcuts";
 import type { RouteSource } from "./sources/types";
@@ -21,7 +21,7 @@ export interface View {
   scope: number;
   /** Include non-standard service tiers. */
   allTiers: boolean;
-  /** Case-insensitive substring over id, provider and checkpoint. */
+  /** Case-insensitive substring over id, provider, checkpoint and endpoint tag. */
   filter: string;
 }
 
@@ -57,6 +57,42 @@ export interface ViewRow {
   label: string;
 }
 
+export const CLEAR_PIN_LABEL = "clear pin";
+
+/** One selectable picker line: a route, or the clear-pin action when a pin is stored. */
+export interface PickerItem {
+  label: string;
+  route?: Route;
+  action?: "clear-pin";
+}
+
+export function pickerItems(rows: readonly ViewRow[], pinned: boolean): PickerItem[] {
+  const items: PickerItem[] = rows.map((row) => ({ label: row.label, route: row.route }));
+  if (pinned) items.unshift({ label: CLEAR_PIN_LABEL, action: "clear-pin" });
+  return items;
+}
+
+/** The row to highlight after the list changes; the clear action stays first
+ * but selection rests on a route while one exists. */
+export function pickerIndex(index: number, items: readonly PickerItem[]): number {
+  if (items.length === 0) return 0;
+  const routeOffset = items[0]?.action === "clear-pin" ? 1 : 0;
+  const routeIndex = Math.max(0, index - routeOffset);
+  return Math.min(routeIndex + routeOffset, items.length - 1);
+}
+
+export interface PickerState {
+  items: PickerItem[];
+  index: number;
+}
+
+/** Items and selection after a rebuild: the clear row stays first, and a route
+ * stays selected while any route remains. */
+export function pickerState(rows: readonly ViewRow[], pinned: boolean, previousIndex = 0): PickerState {
+  const items = pickerItems(rows, pinned);
+  return { items, index: pickerIndex(previousIndex, items) };
+}
+
 /**
  * Filter and order for one view. Price is the cost at this machine's mix when
  * shares are known, so the price order and the score agree about what "cheaper"
@@ -71,7 +107,9 @@ export function buildRows(routes: Route[], view: View, sources: readonly RouteSo
     needle === ""
       ? tiered
       : tiered.filter((route) =>
-          [route.id, route.model, route.provider].some((field) => field.toLowerCase().includes(needle)),
+          [route.id, route.model, route.provider, route.pin ?? ""].some((field) =>
+            field.toLowerCase().includes(needle),
+          ),
         );
 
   if (view.sort === "score") {
@@ -82,14 +120,14 @@ export function buildRows(routes: Route[], view: View, sources: readonly RouteSo
   }
   if (view.sort === "speed") {
     const ordered = [...filtered].sort(
-      (a, b) => (b.tokensPerSecond ?? -1) - (a.tokensPerSecond ?? -1) || a.id.localeCompare(b.id),
+      (a, b) => upRank(a) - upRank(b) || (b.tokensPerSecond ?? -1) - (a.tokensPerSecond ?? -1) || compareRoutes(a, b),
     );
     return ordered.map((route) => ({ route, label: `      ${formatRoute(route)}` }));
   }
   const ordered = [...filtered].sort((a, b) => {
     const pa = shares ? costForMix(a, shares) : a.outputPerM;
     const pb = shares ? costForMix(b, shares) : b.outputPerM;
-    return pa - pb || a.id.localeCompare(b.id);
+    return upRank(a) - upRank(b) || pa - pb || compareRoutes(a, b);
   });
   return ordered.map((route) => ({ route, label: `      ${formatRoute(route)}` }));
 }

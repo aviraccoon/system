@@ -8,6 +8,7 @@
  * untouched.
  */
 
+import type { OrCatalogLog } from "../../shared/or-catalog";
 import type { PiModel, Route } from "../../shared/route-catalog";
 
 /** The pi provider a source registers, when its model ids are callable as-is. */
@@ -22,6 +23,13 @@ export interface RouteQuery {
   /** Bypass every source's cache. */
   fresh?: boolean;
   signal?: AbortSignal;
+  /** Resolve a provider's API key when pi can; a source needing statistics or
+   * an authenticated catalogue uses this instead of reading credentials. */
+  apiKey?(provider: string): Promise<string | undefined>;
+  /** The session's current model, for a source whose catalogue is per model. */
+  current?: { id: string; provider: string; baseUrl?: string };
+  /** Where a source's fetchers report degradation, when the caller wants it. */
+  log?: OrCatalogLog;
 }
 
 export interface RouteSource {
@@ -32,5 +40,5 @@ export interface RouteSource {
   provider?: RouteSourceProvider;
   routes(options?: RouteQuery): Promise<Route[]>;
   /** Routes from cache only, for a caller that must not wait. */
-  cached?(): Route[] | undefined;
+  cached?(current?: RouteQuery["current"]): Route[] | undefined;
 }

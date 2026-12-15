@@ -163,6 +163,8 @@ export interface Harness {
   eventsOfType<T extends AgentSessionEvent["type"]>(type: T): Extract<AgentSessionEvent, { type: T }>[];
   /** Every context handed to the scripted model, in order. */
   modelContexts: TranscriptContext[];
+  /** Every request payload the scripted provider would send, after `onPayload` hooks. */
+  payloads: unknown[];
   /** How many times the scripted model was called. */
   modelCalls(): number;
   /** Tool results in order, as the session saw them. */
@@ -415,6 +417,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
     options.setup?.({ agentDir, cwd });
 
     const contexts: TranscriptContext[] = [];
+    const payloads: unknown[] = [];
     const responses = (options.responses ?? ["ok"]).map(normalize);
     if (responses.length === 0) throw new Error("createHarness needs at least one scripted response");
     let calls = 0;
@@ -439,8 +442,10 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
           // unreachable from a harness run, so the payload goes through it first and the
           // response follows on the same stream once it resolves.
           const stream = createAssistantMessageEventStream();
-          const pending = options?.onPayload?.({ messages: context.messages }, _model);
-          void Promise.resolve(pending).then(async () => {
+          const initialPayload = { messages: context.messages };
+          const pending = options?.onPayload?.(initialPayload, _model);
+          void Promise.resolve(pending).then(async (result) => {
+            payloads.push(result === undefined ? initialPayload : result);
             for await (const event of streamFor(response)) stream.push(event);
           });
           return stream;
@@ -514,6 +519,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
         return events.filter((event): event is Extract<AgentSessionEvent, { type: T }> => event.type === type);
       },
       modelContexts: contexts,
+      payloads,
       modelCalls: () => calls,
       toolResults: () =>
         events

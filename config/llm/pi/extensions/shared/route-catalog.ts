@@ -12,11 +12,11 @@ import { costForMix, type MixShares } from "./session-workload";
 import { type Column, formatRow } from "./table";
 
 export interface Route {
-  /** What the router is called with: the pin. */
+  /** Model id the router selects; an endpoint pin, when present, is in `pin`. */
   id: string;
   /** Checkpoint this route serves, router-independent. */
   model: string;
-  /** Router that serves it (`opper`, `openrouter`). */
+  /** Router source that serves it. */
   source: string;
   /** Host serving the model, as a person reads it. */
   provider: string;
@@ -28,6 +28,20 @@ export interface Route {
   cacheReadPerM?: number;
   /** Measured by the router on its own traffic, not by the caller. */
   tokensPerSecond?: number;
+  /** Window the throughput figure covers (for example `30m` or `1d`). */
+  speedWindow?: string;
+  /** Median time to first token in milliseconds, when measured. */
+  ttftMs?: number;
+  contextLength?: number;
+  /** Full endpoint slug the request will be pinned to. Set on gateway endpoints
+   * whose upstream host is chosen by the request payload instead of the model id. */
+  pin?: string;
+  /** Endpoint policy flags reported by a source that gates endpoints on data
+   * policy; unset when the source does not report them. */
+  zdrEligible?: boolean;
+  safetyRetention?: boolean;
+  /** False when the endpoint is listed but not serving; absent means not reported. */
+  up?: boolean;
   /** Service tier (`flex`, `priority`, `batch`, `economy`); absent is standard. */
   tier?: string;
   /** Undiscounted rates while a campaign applies; undefined when there is none. */
@@ -53,6 +67,95 @@ export function onwardFrom(handling: ModelHandling | undefined): "none" | "unkno
 
 function formatPrice(perMillion: number): string {
   return `$${perMillion.toFixed(3)}`;
+}
+
+/** Some catalogues quote a price as a per-token string; a route reads $/M.
+ * A missing, blank, unparseable or negative (dynamic) value is unknown. */
+export function pricePerMillion(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === "") return undefined;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return undefined;
+  return value * 1_000_000;
+}
+
+/** Quantization segments inside an endpoint tag are already shown in the quant
+ * column, so the label drops them; the provider slug is dropped too. */
+const QUANT_SEGMENTS: ReadonlySet<string> = new Set([
+  "int4",
+  "int8",
+  "fp4",
+  "mxfp4",
+  "nvfp4",
+  "fp6",
+  "fp8",
+  "mxfp8",
+  "fp16",
+  "bf16",
+  "fp32",
+  "unknown",
+]);
+
+/** A gateway endpoint's label: `model~suffix`, where suffix is the tag's
+ * remaining segments after the provider slug and quantization. */
+export function compactEndpointLabel(modelId: string, tag: string): string {
+  const segments = tag
+    .split("/")
+    .slice(1)
+    .filter((segment) => segment !== "" && !QUANT_SEGMENTS.has(segment));
+  return segments.length === 0 ? modelId : `${modelId}~${segments.join("/")}`;
+}
+
+/** The id a row shows: the route id, or the compact gateway endpoint label
+ * when the route pins a request-level endpoint. */
+export function routeLabel(route: Pick<Route, "id" | "pin">): string {
+  return route.pin === undefined ? route.id : compactEndpointLabel(route.id, route.pin);
+}
+
+/** The name a notice uses: `source/id pinned endpoint` for a pinned route, the id otherwise. */
+export function routeReference(route: Pick<Route, "source" | "id" | "pin">): string {
+  return route.pin === undefined ? route.id : `${route.source}/${route.id} pinned ${route.pin}`;
+}
+
+/** The data-policy mark beside a gateway endpoint label; undefined for routes
+ * that are not endpoint-pinned. */
+export function zdrMark(route: Pick<Route, "pin" | "zdrEligible" | "safetyRetention">): string | undefined {
+  if (route.pin === undefined) return undefined;
+  if (route.zdrEligible === undefined) return "zdr?";
+  if (!route.zdrEligible) return "no-zdr";
+  return route.safetyRetention === true ? "zdr-sr" : "zdr";
+}
+
+/** A down route (`up === false`) sorts after every up route, whatever the metric. */
+export function upRank(route: Pick<Route, "up">): number {
+  return route.up === false ? 1 : 0;
+}
+
+/** Deterministic tie-break for two routes that share a checkpoint id. */
+export function compareRoutes(a: Route, b: Route): number {
+  return (
+    upRank(a) - upRank(b) ||
+    a.id.localeCompare(b.id) ||
+    (a.pin ?? "").localeCompare(b.pin ?? "") ||
+    a.provider.localeCompare(b.provider)
+  );
+}
+
+function formatTtft(ms: number | undefined): string {
+  if (ms === undefined) return "-";
+  return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
+}
+
+function formatSpeed(route: Route): string {
+  if (route.tokensPerSecond === undefined) return "-";
+  const speed = `${Math.round(route.tokensPerSecond)} t/s`;
+  return route.speedWindow === undefined ? speed : `${speed} ${route.speedWindow}`;
+}
+
+function formatContext(tokens: number | undefined): string {
+  if (tokens === undefined) return "-";
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(1)}M`;
+  if (tokens >= 1_000) return `${Math.round(tokens / 1_000)}k`;
+  return String(tokens);
 }
 
 /** A price cell is `$`, the dollars and three decimals: six characters up to
@@ -93,6 +196,9 @@ export function formatRoute(route: Route): string {
   const access = onwardFrom(route.handling);
   const onward = access === "none" ? "-" : access === "unknown" ? "sub?" : "sub!";
   const note = route.priceNote === undefined ? "" : `  (${route.priceNote})`;
+  const mark = zdrMark(route);
+  const down = route.up === false ? " DOWN" : "";
+  const label = `${routeLabel(route)}${mark === undefined ? "" : ` ${mark}`}${down}${note ? `  ${note}` : ""}`;
   return formatRow(
     [
       route.source,
@@ -103,7 +209,10 @@ export function formatRoute(route: Route): string {
       `${priceCell(route.inputPerM)}/${priceCell(route.outputPerM)}/${cache}`,
       campaign,
       onward,
-      route.id + note,
+      formatTtft(route.ttftMs),
+      formatSpeed(route),
+      formatContext(route.contextLength),
+      label,
     ],
     COLUMNS,
   );
@@ -118,6 +227,9 @@ const COLUMNS: readonly Column[] = [
   {},
   { width: 10 },
   { width: 4 },
+  { width: 6 },
+  { width: 11 },
+  { width: 5 },
   {},
 ];
 
@@ -129,9 +241,10 @@ export function sortRoutes(routes: Route[]): Route[] {
   const rank = { none: 0, unknown: 1, reads: 2 } as const;
   return [...routes].sort(
     (a, b) =>
+      upRank(a) - upRank(b) ||
       a.inputPerM - b.inputPerM ||
       rank[onwardFrom(a.handling)] - rank[onwardFrom(b.handling)] ||
-      a.id.localeCompare(b.id),
+      compareRoutes(a, b),
   );
 }
 
@@ -201,7 +314,9 @@ export function rankRoutes(
     return { route, score, priceRatio };
   });
 
-  return scored.sort((a, b) => b.score - a.score || a.route.id.localeCompare(b.route.id));
+  return scored.sort(
+    (a, b) => upRank(a.route) - upRank(b.route) || b.score - a.score || compareRoutes(a.route, b.route),
+  );
 }
 
 /** What pi's `models` entry needs. Structural, so a source module can produce it

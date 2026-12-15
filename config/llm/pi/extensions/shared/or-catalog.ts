@@ -1,9 +1,9 @@
 /**
- * OpenRouter catalog access shared by `scripts/model-scan.ts` and the or-pin
- * extension: endpoint shapes, the ZDR-eligibility rule, and a file cache under
- * `~/.cache/model-scan`.
+ * OpenRouter catalog access shared by `scripts/model-scan.ts` and the router
+ * extension: endpoint and provider shapes, the ZDR-eligibility rule, and a file
+ * cache under `~/.cache/model-scan`.
  *
- * The ZDR rule lives here so the scan's ZDR column and a pin decision cannot
+ * The ZDR rule lives here so the scan's ZDR column and a route decision cannot
  * disagree about which endpoints a request may reach — an endpoint is eligible
  * when its `(model_id, tag)` pair is in `/api/v1/endpoints/zdr`, or when its
  * bare `tag` is (some rows arrive without a `model_id`).
@@ -19,24 +19,41 @@ import { join } from "node:path";
 export interface OREndpoint {
   name: string;
   model_id?: string;
+  model_name?: string;
   provider_name: string;
   tag: string;
+  service_tier?: string | null;
   quantization: string | null;
   status: number;
   context_length: number;
-  is_byok: boolean;
+  is_byok?: boolean;
   pricing: { prompt: string; completion: string; input_cache_read?: string; input_cache_write?: string };
   throughput_last_30m: { p50: number; p75: number; p90: number; p99: number } | null;
   latency_last_30m: { p50: number; p75: number; p90: number; p99: number } | null;
-  uptime_last_5m: number | null;
-  uptime_last_30m: number | null;
-  uptime_last_1d: number | null;
+  uptime_last_5m?: number | null;
+  uptime_last_30m?: number | null;
+  uptime_last_1d?: number | null;
+  /** Present on rows from `/endpoints/zdr`: the provider may retain prompts
+   * its safety classifiers flag. */
+  safety_retention?: boolean;
 }
 
 export interface ZdrCatalog {
+  /** Every row the catalog was built from, in response order. */
+  endpoints: OREndpoint[];
   byModel: Map<string, OREndpoint[]>;
   zdr: Set<string>; // model_id|tag
   tags: Set<string>; // tag-only fallback
+}
+
+export interface ORProvider {
+  name: string;
+  slug: string;
+  headquarters?: string | null;
+  datacenters?: string[] | null;
+  privacy_policy_url?: string | null;
+  terms_of_service_url?: string | null;
+  status_page_url?: string | null;
 }
 
 export interface EndpointFetch {
@@ -121,7 +138,7 @@ export function buildZdrCatalog(endpoints: OREndpoint[]): ZdrCatalog {
       else byModel.set(e.model_id, [e]);
     }
   }
-  return { byModel, zdr, tags };
+  return { endpoints, byModel, zdr, tags };
 }
 
 export function isZdrEndpoint(zdrInfo: ZdrCatalog, e: OREndpoint): boolean {
@@ -139,8 +156,13 @@ export function pickRoutable(eps: OREndpoint[], zdrInfo: ZdrCatalog): OREndpoint
  * ZDR enforcement, pricing and live status included. It needs a credential;
  * without one this serves the cached copy and degrades to an empty catalog.
  * `fresh` skips the cached copy and refetches. */
-export async function fetchZdrCatalog(opts: { key?: string; log: OrCatalogLog; fresh?: boolean }): Promise<ZdrCatalog> {
-  const { key, log, fresh } = opts;
+export async function fetchZdrCatalog(opts: {
+  key?: string;
+  log: OrCatalogLog;
+  fresh?: boolean;
+  signal?: AbortSignal;
+}): Promise<ZdrCatalog> {
+  const { key, log, fresh, signal } = opts;
   const empty = (): ZdrCatalog => buildZdrCatalog([]);
   const cached = fresh ? null : readCache<{ endpoints?: OREndpoint[] }>("or-zdr-endpoints", ENDPOINT_CACHE_TTL);
   const cachedEndpoints = cached?.endpoints;
@@ -159,6 +181,7 @@ export async function fetchZdrCatalog(opts: { key?: string; log: OrCatalogLog; f
   try {
     res = await fetch("https://openrouter.ai/api/v1/endpoints/zdr", {
       headers: { Authorization: `Bearer ${key}` },
+      signal,
     });
   } catch {
     log.warn("Warning: could not fetch /endpoints/zdr (network) — ZDR data omitted.");
@@ -186,11 +209,64 @@ export async function fetchZdrCatalog(opts: { key?: string; log: OrCatalogLog; f
   return buildZdrCatalog(arr);
 }
 
+/** Provider metadata, for the headquarters country and the policy links. The
+ * endpoint rows carry no country; `/providers` is the documented join by the
+ * tag's base slug. Cached for six hours: headquarters and links move rarely. */
+export async function fetchProviders(opts: {
+  log: OrCatalogLog;
+  fresh?: boolean;
+  signal?: AbortSignal;
+}): Promise<ORProvider[]> {
+  const { log, fresh, signal } = opts;
+  const cached = fresh ? null : readCache<{ providers?: unknown }>("or-providers");
+  if (isProviderPayload(cached?.providers)) {
+    log.info("Using cached OpenRouter providers");
+    return cached.providers;
+  }
+  log.info("Fetching OpenRouter providers...");
+  let res: Response;
+  try {
+    res = await fetch("https://openrouter.ai/api/v1/providers", {
+      headers: { accept: "application/json" },
+      signal,
+    });
+  } catch {
+    log.warn("Warning: could not fetch /providers (network); provider countries omitted.");
+    return [];
+  }
+  if (!res.ok) {
+    log.warn(`Warning: /providers failed (HTTP ${res.status}); provider countries omitted.`);
+    return [];
+  }
+  let data: unknown;
+  try {
+    data = ((await res.json()) as { data?: unknown }).data;
+  } catch {
+    log.warn("Warning: /providers returned non-JSON; provider countries omitted.");
+    return [];
+  }
+  if (!isProviderPayload(data)) {
+    log.warn("Warning: /providers returned an unexpected payload; provider countries omitted.");
+    return [];
+  }
+  writeCache("or-providers", { providers: data });
+  return data;
+}
+
+export function isProviderPayload(value: unknown): value is ORProvider[] {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  return value.every((row) => {
+    if (typeof row !== "object" || row === null) return false;
+    const p = row as { name?: unknown; slug?: unknown };
+    return typeof p.name === "string" && typeof p.slug === "string";
+  });
+}
+
 export async function fetchModelEndpoints(
   slug: string,
-  opts: { key?: string; log: OrCatalogLog; fresh?: boolean },
+  opts: { key?: string; log: OrCatalogLog; fresh?: boolean; signal?: AbortSignal },
 ): Promise<EndpointFetch> {
-  const { key, log, fresh } = opts;
+  const { key, log, fresh, signal } = opts;
   const cacheKey = `or-endpoints-${slug.replace(/\//g, "__")}`;
   const cached = fresh ? null : readCache<EndpointFetch>(cacheKey, ENDPOINT_CACHE_TTL);
   if (cached?.eps?.length) {
@@ -206,7 +282,7 @@ export async function fetchModelEndpoints(
   log.info(`Fetching endpoints for ${slug}...`);
   let res: Response;
   try {
-    res = await fetch(url, key ? { headers: { Authorization: `Bearer ${key}` } } : undefined);
+    res = await fetch(url, key ? { headers: { Authorization: `Bearer ${key}` }, signal } : { signal });
   } catch (e) {
     throw new Error(`network error fetching ${url}: ${e instanceof Error ? e.message : String(e)}`);
   }

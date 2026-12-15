@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,10 +22,10 @@ const silentLog = { info: () => {}, warn: () => {} };
 
 function endpoint(over: Partial<oc.OREndpoint> = {}): oc.OREndpoint {
   return {
-    name: "DeepSeek | deepseek/deepseek-v4.1-flash",
-    model_id: "deepseek/deepseek-v4.1-flash",
-    provider_name: "DeepSeek",
-    tag: "deepseek/fp8",
+    name: "Acme | acme/model-a",
+    model_id: "acme/model-a",
+    provider_name: "Acme",
+    tag: "acme/fp8",
     quantization: "fp8",
     status: 0,
     context_length: 1_048_576,
@@ -47,9 +47,9 @@ describe("catalog row validation", () => {
 
   test("rejects rows missing a tag or a prompt price", () => {
     expect(oc.catalogRowOk(null)).toBe(false);
-    expect(oc.catalogRowOk("deepseek/fp8")).toBe(false);
-    expect(oc.catalogRowOk({ tag: "deepseek/fp8" })).toBe(false);
-    expect(oc.catalogRowOk({ tag: "deepseek/fp8", pricing: { prompt: 3 } })).toBe(false);
+    expect(oc.catalogRowOk("acme/fp8")).toBe(false);
+    expect(oc.catalogRowOk({ tag: "acme/fp8" })).toBe(false);
+    expect(oc.catalogRowOk({ tag: "acme/fp8", pricing: { prompt: 3 } })).toBe(false);
   });
 
   test("a payload is only usable when non-empty and every row is well formed", () => {
@@ -65,12 +65,13 @@ describe("ZDR eligibility", () => {
     const catalog = oc.buildZdrCatalog([
       endpoint(),
       endpoint({ model_id: undefined, tag: "ionstream" }),
-      endpoint({ model_id: "deepseek/deepseek-v4.1-flash", tag: "deepseek/fp8", provider_name: "DeepSeek" }),
+      endpoint({ model_id: "acme/model-a", tag: "acme/fp8", provider_name: "Acme" }),
     ]);
-    expect(catalog.zdr.has("deepseek/deepseek-v4.1-flash|deepseek/fp8")).toBe(true);
+    expect(catalog.zdr.has("acme/model-a|acme/fp8")).toBe(true);
     expect(catalog.tags.has("ionstream")).toBe(true);
-    expect(catalog.byModel.get("deepseek/deepseek-v4.1-flash")).toHaveLength(2);
+    expect(catalog.byModel.get("acme/model-a")).toHaveLength(2);
     expect(catalog.byModel.has("undefined")).toBe(false);
+    expect(catalog.endpoints).toHaveLength(3);
   });
 
   test("matches an exact (model_id, tag) pair", () => {
@@ -86,34 +87,144 @@ describe("ZDR eligibility", () => {
   test("the tag fallback also matches when the model_id is absent from the list", () => {
     // Documented consequence of the fallback: /endpoints/zdr omits model_id on
     // some rows, so a tag hit counts even for a model the list does not name.
-    const catalog = oc.buildZdrCatalog([endpoint({ model_id: undefined, tag: "deepinfra/fp8" })]);
-    expect(
-      oc.isZdrEndpoint(catalog, endpoint({ model_id: "deepseek/deepseek-v4.1-flash", tag: "deepinfra/fp8" })),
-    ).toBe(true);
+    const catalog = oc.buildZdrCatalog([endpoint({ model_id: undefined, tag: "acme/fp8" })]);
+    expect(oc.isZdrEndpoint(catalog, endpoint({ model_id: "acme/model-a", tag: "acme/fp8" }))).toBe(true);
   });
 
   test("does not match an unrelated tag", () => {
     const catalog = oc.buildZdrCatalog([endpoint()]);
-    expect(oc.isZdrEndpoint(catalog, endpoint({ model_id: "x/y", tag: "streamlake/fp8" }))).toBe(false);
+    expect(oc.isZdrEndpoint(catalog, endpoint({ model_id: "x/y", tag: "other/fp8" }))).toBe(false);
+  });
+});
+
+describe("fetchProviders", () => {
+  const realFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    rmSync(join(oc.cacheDir(), "or-providers.json"), { force: true });
+  });
+
+  test("fetches the provider list, caches it, and serves the cache without a request", async () => {
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response(
+        JSON.stringify({
+          data: [{ name: "Acme", slug: "acme", headquarters: "DE", datacenters: ["DE", "FR"] }],
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    const fetched = await oc.fetchProviders({ log: silentLog });
+    expect(fetched).toEqual([{ name: "Acme", slug: "acme", headquarters: "DE", datacenters: ["DE", "FR"] }]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEndWith("/api/v1/providers");
+
+    const cached = await oc.fetchProviders({ log: silentLog });
+    expect(cached).toEqual(fetched);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("fresh bypasses the cached copy", async () => {
+    oc.writeCache("or-providers", { providers: [{ name: "Cached", slug: "cached" }] });
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      return new Response(JSON.stringify({ data: [{ name: "Live", slug: "live" }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const providers = await oc.fetchProviders({ log: silentLog, fresh: true });
+    expect(calls).toBe(1);
+    expect(providers).toEqual([{ name: "Live", slug: "live" }]);
+  });
+
+  test("an unusable cached payload is refetched", async () => {
+    oc.writeCache("or-providers", { providers: [{ name: "No slug" }] });
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls++;
+      return new Response(JSON.stringify({ data: [{ name: "Live", slug: "live" }] }), { status: 200 });
+    }) as unknown as typeof fetch;
+    expect(await oc.fetchProviders({ log: silentLog })).toEqual([{ name: "Live", slug: "live" }]);
+    expect(calls).toBe(1);
+  });
+
+  test("forwards the abort signal to every catalogue fetch", async () => {
+    const controller = new AbortController();
+    const signals: Array<AbortSignal | undefined> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      signals.push(init?.signal ?? undefined);
+      const path = new URL(String(input)).pathname;
+      if (path === "/api/v1/endpoints/zdr")
+        return new Response(JSON.stringify({ data: [endpoint()] }), { status: 200 });
+      if (path === "/api/v1/providers")
+        return new Response(JSON.stringify({ data: [{ name: "Acme", slug: "acme" }] }), { status: 200 });
+      return new Response(JSON.stringify({ data: { id: "acme/model-a", name: "A", endpoints: [endpoint()] } }), {
+        status: 200,
+      });
+    }) as unknown as typeof fetch;
+    await oc.fetchZdrCatalog({ key: "k", fresh: true, log: silentLog, signal: controller.signal });
+    await oc.fetchProviders({ fresh: true, log: silentLog, signal: controller.signal });
+    await oc.fetchModelEndpoints("acme/model-a", { fresh: true, log: silentLog, signal: controller.signal });
+    expect(signals).toHaveLength(3);
+    expect(signals.every((signal) => signal === controller.signal)).toBe(true);
+  });
+
+  test("every failure mode warns and degrades to no providers", async () => {
+    const failureModes: Array<{ name: string; fetch: typeof fetch; match: string }> = [
+      {
+        name: "network",
+        fetch: (async () => {
+          throw new Error("offline");
+        }) as unknown as typeof fetch,
+        match: "could not fetch /providers (network)",
+      },
+      {
+        name: "HTTP",
+        fetch: (async () => new Response("no", { status: 503 })) as unknown as typeof fetch,
+        match: "/providers failed (HTTP 503)",
+      },
+      {
+        name: "non-JSON",
+        fetch: (async () => new Response("not json", { status: 200 })) as unknown as typeof fetch,
+        match: "/providers returned non-JSON",
+      },
+      {
+        name: "unexpected payload",
+        fetch: (async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as unknown as typeof fetch,
+        match: "/providers returned an unexpected payload",
+      },
+    ];
+    for (const mode of failureModes) {
+      globalThis.fetch = mode.fetch;
+      const warnings: string[] = [];
+      const providers = await oc.fetchProviders({
+        fresh: true,
+        log: { info: () => {}, warn: (message) => warnings.push(message) },
+      });
+      expect(providers).toEqual([]);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain(mode.match);
+    }
   });
 });
 
 describe("pickRoutable", () => {
   test("drops endpoints whose status is not 0", () => {
     const up = endpoint();
-    const down = endpoint({ provider_name: "Novita", tag: "novita/fp8", status: 1 });
+    const down = endpoint({ provider_name: "Beta", tag: "beta/fp8", status: 1 });
     expect(oc.pickRoutable([up, down], oc.buildZdrCatalog([]))).toEqual([up]);
   });
 
   test("keeps every up endpoint when the ZDR list did not load", () => {
     const a = endpoint();
-    const b = endpoint({ provider_name: "Novita", tag: "novita/fp8" });
+    const b = endpoint({ provider_name: "Beta", tag: "beta/fp8" });
     expect(oc.pickRoutable([a, b], oc.buildZdrCatalog([]))).toHaveLength(2);
   });
 
   test("filters by ZDR eligibility once the list has rows", () => {
     const eligible = endpoint();
-    const other = endpoint({ provider_name: "StreamLake", tag: "streamlake/fp8" });
+    const other = endpoint({ provider_name: "Other", tag: "other/fp8" });
     const catalog = oc.buildZdrCatalog([eligible]);
     expect(oc.pickRoutable([eligible, other], catalog)).toEqual([eligible]);
   });
@@ -135,8 +246,8 @@ describe("providerSlug", () => {
 
 describe("file cache", () => {
   test("round-trips a payload", () => {
-    oc.writeCache("round-trip", { model_id: "deepseek/x" });
-    expect(oc.readCache<{ model_id: string }>("round-trip")).toEqual({ model_id: "deepseek/x" });
+    oc.writeCache("round-trip", { model_id: "acme/x" });
+    expect(oc.readCache<{ model_id: string }>("round-trip")).toEqual({ model_id: "acme/x" });
     expect(join(oc.cacheDir(), "round-trip.json").startsWith(cacheDir)).toBe(true);
   });
 
@@ -176,7 +287,7 @@ describe("fetchZdrCatalog", () => {
     const catalog = await oc.fetchZdrCatalog({
       log: { info: () => {}, warn: (m) => warnings.push(m) },
     });
-    expect(catalog.zdr.has("deepseek/deepseek-v4.1-flash|deepseek/fp8")).toBe(true);
+    expect(catalog.zdr.has("acme/model-a|acme/fp8")).toBe(true);
     expect(warnings).toEqual([]);
   });
 
@@ -221,8 +332,8 @@ describe("fetchZdrCatalog", () => {
 
 describe("fetchModelEndpoints", () => {
   test("rejects a slug that is not author/model without a request", async () => {
-    return expect(oc.fetchModelEndpoints("deepseek", { log: silentLog })).rejects.toThrow(
-      '-e expects "author/slug", got "deepseek"',
+    return expect(oc.fetchModelEndpoints("acme", { log: silentLog })).rejects.toThrow(
+      '-e expects "author/slug", got "acme"',
     );
   });
 

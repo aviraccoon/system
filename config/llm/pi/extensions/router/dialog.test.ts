@@ -1,6 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import type { Route } from "../shared/route-catalog";
-import { buildRows, DEFAULT_VIEW, nextScope, nextSort, scopeLabel, viewAfterKey, viewTitle } from "./dialog";
+import {
+  buildRows,
+  CLEAR_PIN_LABEL,
+  DEFAULT_VIEW,
+  nextScope,
+  nextSort,
+  pickerIndex,
+  pickerItems,
+  pickerState,
+  scopeLabel,
+  viewAfterKey,
+  viewTitle,
+} from "./dialog";
 import { ROUTER_SHORTCUTS } from "./shortcuts";
 import type { RouteSource } from "./sources/types";
 
@@ -81,6 +93,88 @@ describe("buildRows", () => {
   test("the score order shows the score on each row", () => {
     const rows = buildRows([route()], DEFAULT_VIEW, sources, shares);
     expect(rows[0].label).toMatch(/^\d\.\d\d {2}/);
+  });
+
+  test("the filter also matches an endpoint tag", () => {
+    const routes = [
+      route({ id: "acme/model-alpha", source: "gateway", pin: "beta/fp8/priority" }),
+      route({ id: "acme/model-alpha", source: "gateway", pin: "acme/fp8" }),
+    ];
+    const filtered = buildRows(routes, { ...DEFAULT_VIEW, filter: "BETA" }, sources, shares);
+    expect(filtered.map((row) => row.route.pin)).toEqual(["beta/fp8/priority"]);
+  });
+
+  test("non-standard tiers are hidden by default and each tier is its own row", () => {
+    const routes = [
+      route({ id: "m", source: "gateway", pin: "a/fp8" }),
+      route({ id: "m", source: "gateway", pin: "a/fp8/priority", tier: "priority" }),
+      route({ id: "m", source: "gateway", pin: "a/fp8/flex", tier: "flex" }),
+    ];
+    expect(buildRows(routes, DEFAULT_VIEW, sources, shares)).toHaveLength(1);
+    expect(buildRows(routes, { ...DEFAULT_VIEW, allTiers: true }, sources, shares)).toHaveLength(3);
+  });
+
+  test("a down route sorts after up routes in price and speed order", () => {
+    const routes = [
+      route({ id: "down", up: false, outputPerM: 0.01, tokensPerSecond: 900 }),
+      route({ id: "up", outputPerM: 10, tokensPerSecond: 1 }),
+    ];
+    for (const sort of ["price", "speed"] as const) {
+      expect(buildRows(routes, { ...DEFAULT_VIEW, sort }, sources, shares).map((row) => row.route.id)).toEqual([
+        "up",
+        "down",
+      ]);
+    }
+  });
+});
+
+describe("pickerItems", () => {
+  const rows = [{ route: route(), label: "row" }];
+
+  test("a pinned session gets a clear-pin action before the routes", () => {
+    const items = pickerItems(rows, true);
+    expect(items.map((item) => item.label)).toEqual([CLEAR_PIN_LABEL, "row"]);
+    expect(items[0].action).toBe("clear-pin");
+    expect(items[1].route).toBe(rows[0].route);
+  });
+
+  test("no clear-pin action without a pin", () => {
+    expect(pickerItems(rows, false).map((item) => item.label)).toEqual(["row"]);
+  });
+
+  test("selection rests on the first route while the clear row stays first", () => {
+    const items = pickerItems(rows, true);
+    expect(pickerIndex(0, items)).toBe(1);
+    expect(pickerIndex(1, items)).toBe(1);
+    expect(pickerIndex(2, items)).toBe(1);
+  });
+
+  test("pickerIndex handles unpinned lists, the clear-only list and an empty list", () => {
+    const unpinned = pickerItems(rows, false);
+    expect(pickerIndex(0, unpinned)).toBe(0);
+    const clearOnly = pickerItems([], true);
+    expect(pickerIndex(0, clearOnly)).toBe(0);
+    expect(pickerIndex(5, clearOnly)).toBe(0);
+    expect(pickerIndex(0, [])).toBe(0);
+  });
+
+  test("pickerState keeps a later route selected across a filter rebuild while the clear row stays first", () => {
+    const all = [
+      { route: route({ id: "a" }), label: "a" },
+      { route: route({ id: "b" }), label: "b" },
+      { route: route({ id: "c" }), label: "c" },
+    ];
+    const initial = pickerState(all, true);
+    expect(initial.items[0].action).toBe("clear-pin");
+    expect(initial.index).toBe(1);
+    expect(pickerState(all, true, 2).index).toBe(2);
+    expect(pickerState(all, true, 99).index).toBe(3);
+    const filtered = pickerState([all[1], all[2]], true, 2);
+    expect(filtered.items.map((item) => item.label)).toEqual([CLEAR_PIN_LABEL, "b", "c"]);
+    expect(filtered.index).toBe(2);
+    const none = pickerState([], true, filtered.index);
+    expect(none.items.map((item) => item.label)).toEqual([CLEAR_PIN_LABEL]);
+    expect(none.index).toBe(0);
   });
 });
 

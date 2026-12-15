@@ -53,6 +53,23 @@ describe("scripted model", () => {
     expect(harness.lastText()).toBe("two");
     expect(harness.modelCalls()).toBe(2);
   });
+
+  test("records the request payload after before_provider_request hooks transform it", async () => {
+    harness = await createHarness({
+      extensions: [
+        (pi: ExtensionAPI) => {
+          pi.on("before_provider_request", (event) => ({
+            ...(event.payload as Record<string, unknown>),
+            marker: true,
+          }));
+        },
+      ],
+      responses: ["ok"],
+    });
+    await harness.run("hello");
+    expect(harness.payloads).toHaveLength(1);
+    expect(harness.payloads[0]).toMatchObject({ marker: true });
+  });
 });
 
 describe("real extension loading", () => {
