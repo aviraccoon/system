@@ -33,9 +33,8 @@ export function withNotes(head: string, notes: string | null | undefined, indent
   return [`${head} — ${first}`, ...rest.map((l) => `${indent}      ${l}`)];
 }
 
-export function formatElapsed(startedIso: string, nowMs: number): string {
-  const ms = Math.max(0, nowMs - Date.parse(startedIso));
-  const mins = Math.floor(ms / 60000);
+export function formatElapsedMs(ms: number): string {
+  const mins = Math.floor(Math.max(0, ms) / 60000);
   return `${Math.floor(mins / 60)}:${String(mins % 60).padStart(2, "0")}`;
 }
 
@@ -83,15 +82,27 @@ export function spentDateClockToDate(spentDate: string, clock: string): Date {
   return new Date(y, mo - 1, da, h, Number(m[2]));
 }
 
+/** Elapsed milliseconds for a running entry, handling both timer modes. */
+export function entryElapsedMs(
+  entry: { spent_date: string; timer_started_at: string | null; started_time: string | null },
+  nowMs: number,
+): number | null {
+  if (entry.timer_started_at) {
+    const started = Date.parse(entry.timer_started_at);
+    return Number.isNaN(started) ? null : Math.max(0, nowMs - started);
+  }
+  if (entry.started_time)
+    return Math.max(0, nowMs - spentDateClockToDate(entry.spent_date, entry.started_time).getTime());
+  return null;
+}
+
 /** Elapsed time for a running entry, handling both timer modes. */
 export function entryElapsed(
   entry: { spent_date: string; timer_started_at: string | null; started_time: string | null },
   nowMs: number,
 ): string | null {
-  if (entry.timer_started_at) return formatElapsed(entry.timer_started_at, nowMs);
-  if (entry.started_time)
-    return formatElapsed(spentDateClockToDate(entry.spent_date, entry.started_time).toISOString(), nowMs);
-  return null;
+  const ms = entryElapsedMs(entry, nowMs);
+  return ms === null ? null : formatElapsedMs(ms);
 }
 
 /** Body for POST /time_entries. Duration accounts omit hours to start a running timer. */

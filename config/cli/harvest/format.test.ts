@@ -3,6 +3,7 @@ import {
   buildCreateEntryBody,
   clockTime,
   entryElapsed,
+  entryElapsedMs,
   formatHours,
   localDateString,
   parseHours,
@@ -77,10 +78,14 @@ describe("localDateString", () => {
 });
 
 describe("entryElapsed", () => {
-  const now = Date.parse("2026-09-15T12:00:00Z");
+  const now = new Date(2026, 8, 15, 12, 0).getTime();
 
   test("duration mode: from timer_started_at", () => {
-    const entry = { spent_date: "2026-09-15", timer_started_at: "2026-09-15T10:00:00Z", started_time: null };
+    const entry = {
+      spent_date: "2026-09-15",
+      timer_started_at: new Date(2026, 8, 15, 10, 0).toISOString(),
+      started_time: null,
+    };
     expect(entryElapsed(entry, now)).toBe("2:00");
   });
 
@@ -93,6 +98,19 @@ describe("entryElapsed", () => {
   test("stopped entry: null", () => {
     const entry = { spent_date: "2026-09-15", timer_started_at: null, started_time: null };
     expect(entryElapsed(entry, now)).toBeNull();
+    expect(entryElapsedMs(entry, now)).toBeNull();
+  });
+
+  test("elapsed milliseconds for both timer modes", () => {
+    const duration = {
+      spent_date: "2026-09-15",
+      timer_started_at: new Date(2026, 8, 15, 10, 0).toISOString(),
+      started_time: null,
+    };
+    expect(entryElapsedMs(duration, now)).toBe(2 * 3600_000);
+    expect(entryElapsedMs({ ...duration, timer_started_at: "not a date" }, now)).toBeNull();
+    const timestamp = { spent_date: "2026-09-15", timer_started_at: null, started_time: "8:00am" };
+    expect(entryElapsedMs(timestamp, now)).toBe(4 * 3600_000);
   });
 });
 

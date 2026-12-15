@@ -7,6 +7,8 @@ import {
   buildCreateEntryBody,
   clockTime,
   entryElapsed,
+  entryElapsedMs,
+  formatElapsedMs,
   formatHours,
   formatMoney,
   localDateString,
@@ -252,7 +254,11 @@ export async function cmdStatus(deps: Deps, opts: { conceal?: boolean } = {}): P
   if (running.length > 0) {
     const entry = running[0];
     if (!entry) fail("running entry vanished");
-    const elapsed = entryElapsed(entry, deps.now.getTime()) ?? "?";
+    const elapsedMs = entryElapsedMs(entry, deps.now.getTime());
+    const elapsed = elapsedMs === null ? "?" : formatElapsedMs(elapsedMs);
+    const totalElapsed = elapsedMs === null ? null : formatElapsedMs(entry.hours_without_timer * 3600_000 + elapsedMs);
+    const elapsedLabel =
+      totalElapsed !== null && entry.hours_without_timer > 0 ? `${totalElapsed} (${elapsed} running)` : elapsed;
     const since = entry.timer_started_at
       ? `since ${clockTime(new Date(entry.timer_started_at))}`
       : entry.started_time
@@ -260,9 +266,9 @@ export async function cmdStatus(deps: Deps, opts: { conceal?: boolean } = {}): P
         : "";
     const stale =
       entry.spent_date !== localDateString(deps.now) ? ` — STALE (started ${entry.spent_date}, run harvest stop)` : "";
-    lines.push(`▶ ${entryLabel(entry)} ${elapsed} ${since}${stale}`.trimEnd());
+    lines.push(`▶ ${entryLabel(entry)} ${elapsedLabel} ${since}${stale}`.trimEnd());
     if (entry.notes) lines.push(`  ${entry.notes}`);
-    runningJson = { ...entry, elapsed };
+    runningJson = { ...entry, elapsed, totalElapsed };
   } else {
     lines.push("no timer running");
   }

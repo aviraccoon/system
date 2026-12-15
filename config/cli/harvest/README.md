@@ -52,7 +52,7 @@ Project and task matches are fuzzy (name, code, or client; a number is an id), a
 
 ## Notes
 
-- `resume` continues a stopped entry: its project, task, note and hours carry over, and the timer adds to the same entry instead of creating a second one after a pause. `start` always creates a new entry.
+- `resume` continues a stopped entry: its project, task, note and hours carry over, and the timer adds to the same entry instead of creating a second one after a pause. `start` always creates a new entry. While a resumed entry runs, `status` shows its total and the running segment.
 - Without an id, `resume` continues today's stopped entry touched most recently; an edit to one of today's stopped entries counts as a touch. Pass an id for an entry from an earlier day; the new time books to that date, and the output prints its `spent_date`.
 - `requireNoteLinks: true` in the config warns when a created or updated note has no http(s) link. It never blocks — some entries legitimately have no link — and the warning names the `harvest edit <id> -n` fix.
 - Duration accounts count hours; start/end accounts record `started_time`, and `log` derives a range ending now. `harvest whoami` shows the mode.

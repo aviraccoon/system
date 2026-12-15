@@ -10,7 +10,7 @@ describe("cmdStatus", () => {
       id: 100,
       is_running: true,
       hours: 1.25,
-      timer_started_at: "2026-09-15T08:00:00Z",
+      timer_started_at: new Date(2026, 8, 15, 8, 0).toISOString(),
       notes: "fixing bug",
     });
     const past = timeEntry({ id: 90, hours: 2 });
@@ -65,6 +65,63 @@ describe("cmdStatus", () => {
     expect(json.running).toBeNull();
     expect(json.total).toBe(1.5);
     expect(json.totalAmount).toBe(150);
+  });
+
+  test("resumed timer shows the entry total and running segment", async () => {
+    const running = timeEntry({
+      id: 100,
+      is_running: true,
+      hours: 0.5,
+      hours_without_timer: 0.5,
+      timer_started_at: new Date(2026, 8, 15, 8, 0).toISOString(),
+    });
+    const api = apiStub({
+      me: [{ id: 7, first_name: "A", last_name: "B", email: "a@b.c" }],
+      timeEntries: [[running], [running]],
+      company: [{ wants_timestamp_timers: false, currency: "czk" }],
+    });
+    const { deps } = makeDeps(api);
+    const r = await cmdStatus(deps);
+    expect(r.text).toContain("▶ Acme / Website / Development 2:30 (2:00 running) since 8:00am");
+    const json = r.json as { running: { elapsed: string; totalElapsed: string } };
+    expect(json.running.elapsed).toBe("2:00");
+    expect(json.running.totalElapsed).toBe("2:30");
+  });
+
+  test("resumed timer floors total and segment to the same minute rule", async () => {
+    const running = timeEntry({
+      id: 100,
+      is_running: true,
+      hours: 0.04,
+      hours_without_timer: 0.04,
+      timer_started_at: new Date(2026, 8, 15, 7, 59, 30).toISOString(),
+    });
+    const api = apiStub({
+      me: [{ id: 7, first_name: "A", last_name: "B", email: "a@b.c" }],
+      timeEntries: [[running], [running]],
+      company: [{ wants_timestamp_timers: false, currency: "czk" }],
+    });
+    const { deps } = makeDeps(api);
+    const r = await cmdStatus(deps);
+    expect(r.text).toContain("▶ Acme / Website / Development 2:02 (2:00 running) since 7:59am");
+    const json = r.json as { running: { elapsed: string; totalElapsed: string } };
+    expect(json.running.elapsed).toBe("2:00");
+    expect(json.running.totalElapsed).toBe("2:02");
+  });
+
+  test("running entry without a start time shows ? and null totalElapsed", async () => {
+    const running = timeEntry({ id: 100, is_running: true, hours: 0, hours_without_timer: 0 });
+    const api = apiStub({
+      me: [{ id: 7, first_name: "A", last_name: "B", email: "a@b.c" }],
+      timeEntries: [[running], [running]],
+      company: [{ wants_timestamp_timers: false, currency: "czk" }],
+    });
+    const { deps } = makeDeps(api);
+    const r = await cmdStatus(deps);
+    expect(r.text).toContain("▶ Acme / Website / Development ?");
+    const json = r.json as { running: { elapsed: string; totalElapsed: string | null } };
+    expect(json.running.elapsed).toBe("?");
+    expect(json.running.totalElapsed).toBeNull();
   });
 
   test("timestamp timer reports elapsed since its started_time", async () => {
@@ -366,7 +423,11 @@ describe("cmdResume", () => {
   });
 
   test("a running target is left alone", async () => {
-    const running = timeEntry({ id: 123, is_running: true, timer_started_at: "2026-09-15T09:30:00Z" });
+    const running = timeEntry({
+      id: 123,
+      is_running: true,
+      timer_started_at: new Date(2026, 8, 15, 9, 30).toISOString(),
+    });
     const api = apiStub({ timeEntry: [running] });
     const { deps } = makeDeps(api);
     const r = await cmdResume(deps, "123");
