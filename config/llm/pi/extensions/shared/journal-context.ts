@@ -380,7 +380,7 @@ const CLI_SPEC: CliSpec = {
     {
       key: "part",
       type: "string",
-      synopsis: "[--part <name>]",
+      synopsis: "--part <name>",
       usage: "--part <name>",
       help: "one part: instructions, project-settings, metadata, journal:0-2",
     },

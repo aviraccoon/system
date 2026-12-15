@@ -25,7 +25,10 @@ export interface FlagSpec {
   short?: string;
   /** Accepted at every level and rendered in the app's own help. */
   global?: boolean;
-  /** Token as it appears in a command synopsis; empty when the usage line lists it. */
+  /**
+   * Synopsis token without brackets, e.g. `--note <text>`. A command renders it
+   * bracketed unless the flag is required there; repeatable flags get `...`.
+   */
   synopsis?: string;
   /** Left column of the flag list, e.g. `-n, --note <text>`. */
   usage: string;
@@ -52,6 +55,11 @@ export interface CommandSpec<Ctx = unknown, R = unknown, C = unknown> {
   summary?: string;
   /** Keys into the app's flag table. */
   flags?: string[];
+  /**
+   * Flag keys this form requires: rendered without brackets. A flag required by
+   * every form of a command is enforced before the handler.
+   */
+  requiredFlags?: string[];
   /** Children turn this row into a group; a group with a handler is runnable too. */
   commands?: CommandSpec<Ctx, R, C>[];
   /** Child run when no child name follows. */
@@ -125,6 +133,7 @@ interface Group<Ctx, R, C> {
   name: string;
   rows: CommandSpec<Ctx, R, C>[];
   flags: string[];
+  requiredFlags: string[];
   handler?: Handler<Ctx, R, C>;
   children?: Group<Ctx, R, C>[];
   default?: string;
@@ -184,13 +193,20 @@ function buildGroups<Ctx, R, C>(
     for (const key of row.flags ?? []) {
       if (!flagByKey.has(key)) throw new Error(`unknown flag "${key}" on ${row.name}`);
     }
+    for (const key of row.requiredFlags ?? []) {
+      if (!(row.flags ?? []).includes(key)) {
+        throw new Error(`required flag "${key}" on ${row.name} is not in its flags`);
+      }
+    }
+    const required = row.requiredFlags ?? [];
     const existing = groups.find((group) => group.name === row.name);
     if (!existing) {
-      groups.push({ name: row.name, rows: [row], flags: [...new Set(row.flags ?? [])] });
+      groups.push({ name: row.name, rows: [row], flags: [...new Set(row.flags ?? [])], requiredFlags: [...required] });
       continue;
     }
     existing.rows.push(row);
     existing.flags = [...new Set([...existing.flags, ...(row.flags ?? [])])];
+    existing.requiredFlags = existing.requiredFlags.filter((key) => required.includes(key));
   }
   for (const group of groups) {
     const handlers = new Set(group.rows.flatMap((row) => (row.handler ? [row.handler] : [])));
@@ -357,10 +373,13 @@ export function helpText<Ctx, R, C>(
 }
 
 function synopsis<Ctx, R, C>(compiled: Compiled<Ctx, R, C>, row: CommandSpec<Ctx, R, C>): string {
+  const required = new Set(row.requiredFlags ?? []);
   const tokens = [row.args ?? ""];
   for (const key of row.flags ?? []) {
     const flag = compiled.flagByKey.get(key);
-    if (flag?.synopsis) tokens.push(flag.synopsis);
+    if (!flag?.synopsis) continue;
+    const token = required.has(key) ? flag.synopsis : `[${flag.synopsis}]`;
+    tokens.push(flag.multiple ? `${token}...` : token);
   }
   return tokens.filter((token) => token !== "").join(" ");
 }
@@ -643,6 +662,11 @@ export async function runCli<Ctx, R, C = ParsedCli>(options: RunOptions<Ctx, R, 
   const label = group?.name ?? spec.name;
   const arity = arityError(label, parsed.args.length, handler.min, handler.max);
   if (arity) return fail(new UsageError(arity));
+  const missing = (group?.requiredFlags ?? []).filter((key) => parsed.values[key] === undefined);
+  if (missing.length > 0) {
+    const names = missing.map((key) => `--${key}`).join(", ");
+    return fail(new UsageError(`${label}: missing required flag${missing.length === 1 ? "" : "s"} ${names}`));
+  }
   try {
     const ctx = options.context ? await options.context(cli, parsed) : (undefined as Ctx);
     const result = await handler.run(ctx, parsed.args, cli);

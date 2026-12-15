@@ -24,7 +24,7 @@ const FLAGS = [
     key: "note",
     type: "string" as const,
     short: "n",
-    synopsis: "[-n text]",
+    synopsis: "-n text",
     usage: "-n, --note <text>",
     help: "a note",
   },
@@ -32,7 +32,7 @@ const FLAGS = [
     key: "path",
     type: "string" as const,
     multiple: true,
-    synopsis: "[--path <p>]",
+    synopsis: "--path <p>",
     usage: "--path <p>",
     help: "a path, repeatable",
   },
@@ -40,7 +40,7 @@ const FLAGS = [
     key: "force",
     type: "boolean" as const,
     short: "f",
-    synopsis: "[--force]",
+    synopsis: "--force",
     usage: "-f, --force",
     help: "skip confirm",
   },
@@ -225,6 +225,36 @@ describe("helpText", () => {
     expect(text).toContain("usage:\n  tool alias [list|ls]\n  tool alias <name> <project> [--force]");
   });
 
+  test("a required flag renders unbracketed for its form", () => {
+    const handler = { min: 0, max: 1, run: noop };
+    const spec = app({
+      commands: [
+        {
+          name: "log",
+          args: "log",
+          summary: "log time",
+          flags: ["note", "force"],
+          requiredFlags: ["note"],
+          handler,
+        },
+        { name: "alias", args: "alias [list|ls]", summary: "list", handler },
+        {
+          name: "alias",
+          args: "alias <name>",
+          summary: "set",
+          flags: ["force"],
+          requiredFlags: ["force"],
+          handler,
+        },
+      ],
+    });
+    const log = helpText(spec, { help: true, positionals: ["log"] }) ?? "";
+    expect(log).toContain("usage: tool log -n text [--force]");
+    const alias = helpText(spec, { help: true, positionals: ["alias"] }) ?? "";
+    expect(alias).toContain("tool alias [list|ls]");
+    expect(alias).toContain("tool alias <name> --force");
+  });
+
   test("a group page lists its subcommands", () => {
     const text = helpText(app(), { help: true, positionals: ["sim"] }) ?? "";
     expect(text).toContain("usage: tool sim");
@@ -305,7 +335,7 @@ describe("helpText", () => {
 
   test("a nested page prints its full path", () => {
     const text = helpText(app(), { help: true, positionals: ["sim", "start"] }) ?? "";
-    expect(text).toContain("usage: tool sim start <project> [--path <p>]");
+    expect(text).toContain("usage: tool sim start <project> [--path <p>]...");
   });
 
   test("an unknown help target falls back to the full page", () => {
@@ -368,6 +398,21 @@ describe("load invariants", () => {
         ["x"],
       ),
     ).toThrow(/unknown flag "nope"/);
+  });
+
+  test("a required flag not listed on the row throws", () => {
+    const spec = app({
+      commands: [
+        {
+          name: "x",
+          args: "x",
+          flags: ["note"],
+          requiredFlags: ["force"],
+          handler: { min: 0, max: 0, run: noop },
+        },
+      ],
+    });
+    expect(() => parseCli(spec, ["x"])).toThrow(/required flag "force" on x is not in its flags/);
   });
 
   test("a leaf without a handler throws", () => {
@@ -694,6 +739,67 @@ describe("runCli", () => {
     const h = harness();
     expect(await h.run(["start"])).toBe(2);
     expect(h.err[0]).toBe("error: start: missing argument(s)");
+  });
+
+  test("a missing required flag exits 2 naming every missing one", async () => {
+    const handler = { min: 0, max: 0, run: noop };
+    const spec = app({
+      commands: [
+        {
+          name: "log",
+          args: "log",
+          summary: "log time",
+          flags: ["note", "force"],
+          requiredFlags: ["note", "force"],
+          handler,
+        },
+      ],
+    });
+    const both = harness(spec);
+    expect(await both.run(["log"])).toBe(2);
+    expect(both.err).toEqual(["error: log: missing required flags --note, --force", "(run tool --help for usage)"]);
+    const one = harness(spec);
+    expect(await one.run(["log", "-n", "x"])).toBe(2);
+    expect(one.err[0]).toBe("error: log: missing required flag --force");
+  });
+
+  test("a required flag shared by every form is enforced", async () => {
+    const handler = { min: 0, max: 1, run: noop };
+    const spec = app({
+      commands: [
+        { name: "alias", args: "alias", summary: "one", flags: ["force"], requiredFlags: ["force"], handler },
+        {
+          name: "alias",
+          args: "alias [list|ls]",
+          summary: "two",
+          flags: ["force"],
+          requiredFlags: ["force"],
+          handler,
+        },
+      ],
+    });
+    const h = harness(spec);
+    expect(await h.run(["alias"])).toBe(2);
+    expect(h.err[0]).toBe("error: alias: missing required flag --force");
+    expect(await h.run(["alias", "--force"])).toBe(0);
+  });
+
+  test("a flag required by only some forms is not enforced by the runner", async () => {
+    const handler = { min: 0, max: 1, run: noop };
+    const spec = app({
+      commands: [
+        {
+          name: "alias",
+          args: "alias <name>",
+          summary: "set",
+          flags: ["force"],
+          requiredFlags: ["force"],
+          handler,
+        },
+        { name: "alias", args: "alias [list|ls]", summary: "list", handler },
+      ],
+    });
+    expect(await harness(spec).run(["alias"])).toBe(0);
   });
 
   test("a UsageError from the adapter exits 2", async () => {

@@ -35,7 +35,7 @@ const spec = {
   flags: [
     { key: "json", type: "boolean", global: true, usage: "--json", help: "machine-readable output" },
     { key: "help", type: "boolean", global: true, short: "h", usage: "-h, --help", help: "this help" },
-    { key: "note", type: "string", short: "n", synopsis: "[-n text]", usage: "-n, --note <text>", help: "a note" },
+    { key: "note", type: "string", short: "n", synopsis: "-n text", usage: "-n, --note <text>", help: "a note" },
   ],
   commands: [
     {
