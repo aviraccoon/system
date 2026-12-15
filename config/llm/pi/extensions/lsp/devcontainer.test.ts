@@ -11,11 +11,14 @@ import {
   normalizeHost,
   pathFromServer,
   pathToServer,
+  probeTscVersion,
   readDevcontainerOverride,
   readServerContainerConfig,
   resolveContainerForServer,
   resolveServerTarget,
+  TS_FLAVOR_PROBE_SCRIPT,
   translatePath,
+  tsFlavorFromVersion,
 } from "./devcontainer";
 
 describe("translatePath", () => {
@@ -427,6 +430,8 @@ describe("resolveContainerForServer (mock transport)", () => {
 });
 
 describe("detectTsFlavor (host)", () => {
+  const probe = (output: string | null) => async () => output;
+
   const mkTs = (root: string, flavor: "ts5" | "ts7") => {
     const pkg = path.join(root, "node_modules", "typescript");
     fs.mkdirSync(pkg, { recursive: true });
@@ -439,9 +444,10 @@ describe("detectTsFlavor (host)", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-ts-"));
     try {
       mkTs(tmp, "ts5");
-      expect(await detectTsFlavor(tmp, null)).toBe("ts-classic");
+      // The workspace package decides even when a TS7 tsc is on PATH.
+      expect(await detectTsFlavor(tmp, null, undefined, probe("Version 7.0.2\n"))).toBe("ts-classic");
       fs.rmSync(path.join(tmp, "node_modules", "typescript", "lib", "tsserver.js"));
-      expect(await detectTsFlavor(tmp, null)).toBe("ts7");
+      expect(await detectTsFlavor(tmp, null, undefined, probe("Version 5.9.3\n"))).toBe("ts7");
     } finally {
       fs.rmSync(tmp, { recursive: true });
     }
@@ -453,43 +459,59 @@ describe("detectTsFlavor (host)", () => {
       mkTs(tmp, "ts7"); // repo root on TS7
       const sub = path.join(tmp, "packages", "a");
       fs.mkdirSync(sub, { recursive: true });
-      expect(await detectTsFlavor(sub, null)).toBe("ts7");
+      expect(await detectTsFlavor(sub, null, undefined, probe("Version 5.9.3\n"))).toBe("ts7");
       // A nested TS5 package closer to the file wins.
       mkTs(sub, "ts5");
-      expect(await detectTsFlavor(sub, null)).toBe("ts-classic");
+      expect(await detectTsFlavor(sub, null, undefined, probe(null))).toBe("ts-classic");
     } finally {
       fs.rmSync(tmp, { recursive: true });
     }
   });
 
-  test("no typescript anywhere => ts-classic (safe default; native needs positive evidence)", async () => {
+  test("no typescript package => global tsc major: >=7 ts7, older/missing ts-classic", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-ts-"));
     try {
-      expect(await detectTsFlavor(tmp, null)).toBe("ts-classic");
+      expect(await detectTsFlavor(tmp, null, undefined, probe("Version 7.0.2\n"))).toBe("ts7");
+      expect(await detectTsFlavor(tmp, null, undefined, probe("Version 6.0.10\n"))).toBe("ts-classic");
+      expect(await detectTsFlavor(tmp, null, undefined, probe(null))).toBe("ts-classic");
     } finally {
       fs.rmSync(tmp, { recursive: true });
     }
+  });
+
+  test("probeTscVersion returns null when tsc is missing", async () => {
+    expect(await probeTscVersion("definitely-missing-tsc-binary")).toBeNull();
+  });
+
+  test("parses tsc --version output", () => {
+    expect(tsFlavorFromVersion("Version 7.0.2\n")).toBe("ts7");
+    expect(tsFlavorFromVersion("Version 10.0.0-dev.1\n")).toBe("ts7");
+    expect(tsFlavorFromVersion("Version 5.9.3\n")).toBe("ts-classic");
+    expect(tsFlavorFromVersion("garbage")).toBe("ts-classic");
+    expect(tsFlavorFromVersion(null)).toBe("ts-classic");
   });
 });
 
 describe("detectTsFlavor (container)", () => {
-  test("probes the container at the translated root; failure falls back to ts7", async () => {
+  const target: ContainerTarget = {
+    containerName: "app",
+    pathMap: { hostRoot: "/host/root", containerRoot: "/work/root", extra: [] },
+  };
+
+  test("probes the container at the translated root", async () => {
     const calls: Array<{ script: string; positional?: string[] }> = [];
-    const t: DockerTransport = {
+    const t = (reply: string): DockerTransport => ({
       async listRunningContainers() {
         return [];
       },
       async run(_c, script, positional) {
         calls.push({ script, positional });
-        return "ts-classic";
+        return reply;
       },
-    };
-    const target: ContainerTarget = {
-      containerName: "app",
-      pathMap: { hostRoot: "/host/root", containerRoot: "/work/root", extra: [] },
-    };
-    expect(await detectTsFlavor("/host/root/sub", target, t)).toBe("ts-classic");
+    });
+    expect(await detectTsFlavor("/host/root/sub", target, t("ts7\n"))).toBe("ts7");
     expect(calls[0]?.positional).toEqual(["bash", "/work/root/sub"]);
+    expect(await detectTsFlavor("/host/root/sub", target, t("ts-classic\n"))).toBe("ts-classic");
 
     // Container probe fails (transport throws) => safe default ts-classic.
     const broken: DockerTransport = {
@@ -501,5 +523,41 @@ describe("detectTsFlavor (container)", () => {
       },
     };
     expect(await detectTsFlavor("/host/root", target, broken)).toBe("ts-classic");
+  });
+
+  test("probe script: workspace package wins, else global tsc major decides", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-ts-probe-"));
+    try {
+      const project = path.join(tmp, "project");
+      fs.mkdirSync(project, { recursive: true });
+      const bin = path.join(tmp, "bin");
+      fs.mkdirSync(bin);
+      const run = (tscScript?: string): string => {
+        if (tscScript === undefined) {
+          fs.rmSync(path.join(bin, "tsc"), { force: true });
+        } else {
+          fs.writeFileSync(path.join(bin, "tsc"), `#!/bin/sh\n${tscScript}\n`, { mode: 0o755 });
+        }
+        const out = Bun.spawnSync(["bash", "-c", TS_FLAVOR_PROBE_SCRIPT, "bash", project], {
+          stdout: "pipe",
+          env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` },
+        });
+        return out.stdout.toString().trim();
+      };
+      expect(run("echo 'Version 7.0.2'")).toBe("ts7");
+      expect(run("echo 'Version 6.0.10'")).toBe("ts-classic");
+      expect(run("echo 'Version 5.9.3'")).toBe("ts-classic");
+      expect(run("exit 1")).toBe("ts-classic");
+
+      // A workspace TypeScript package overrides the global tsc version.
+      const pkg = path.join(project, "node_modules", "typescript");
+      fs.mkdirSync(path.join(pkg, "lib"), { recursive: true });
+      fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "typescript" }));
+      expect(run("echo 'Version 7.0.2'")).toBe("ts7");
+      fs.writeFileSync(path.join(pkg, "lib", "tsserver.js"), "");
+      expect(run("echo 'Version 7.0.2'")).toBe("ts-classic");
+    } finally {
+      fs.rmSync(tmp, { recursive: true });
+    }
   });
 });

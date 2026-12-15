@@ -9,7 +9,7 @@ mise nix-switch       # Format, build, and apply (or: nix-switch from anywhere)
 mise fast-switch      # Build/apply without formatting
 mise nix-diff         # Preview changes before applying
 mise fmt              # Format .nix files
-mise check            # fmt-check + biome-check + tree-check, the one-shot gate
+mise check            # fmt-check + biome-check + deps-check + tree-check, the one-shot gate
 mise repl             # REPL with flake outputs
 mise cpu              # Check custom packages for upstream updates
 ```

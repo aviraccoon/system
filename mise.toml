@@ -11,13 +11,13 @@ description = "Build & activate this host's profile"
 depends = ["fmt", "fast-switch"]
 
 [tasks.nix-upgrade]
-description = "Update flake inputs and switch"
+description = "Update flake inputs, switch, and sync repo deps"
 depends = ["_ensure-builder"]
 run = """
 #!/usr/bin/env bash
 set -euo pipefail
 trap 'mise run nixos-builder-stop' EXIT
-nix flake update && mise nix-switch && mise gc
+nix flake update && mise nix-switch && mise gc && mise deps-update
 """
 
 [tasks.fast-switch]
@@ -42,11 +42,11 @@ run = "fd -e nix -X nixfmt --check"
 
 [tasks.check]
 description = "Run checks"
-depends = ["fmt-check", "biome-check", "tree-check"]
+depends = ["fmt-check", "biome-check", "deps-check", "tree-check"]
 
 [tasks.biome-check]
 description = "Lint and format-check the TypeScript trees (biome.json includes)"
-run = "biome check"
+run = "biome check --error-on-warnings"
 
 [tasks.biome-fmt]
 description = "Biome-format the TypeScript trees"
@@ -62,6 +62,19 @@ echo "==> tsc --noEmit"
 tsc --noEmit
 echo "==> bun test ${1:-.}"
 bun test "${1:-.}"
+"""
+
+[tasks.deps-check]
+description = "Check npm type deps match the installed runtimes"
+run = "bun scripts/check-deps.ts"
+
+[tasks.deps-update]
+description = "Align npm type deps with the installed runtimes"
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+bun scripts/update-deps.ts
+mise check
 """
 
 [tasks.nix-diff]

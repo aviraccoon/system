@@ -4,8 +4,5 @@
   "dependencies": {
     "@modelcontextprotocol/ext-apps": "^1.6.0",
     "@modelcontextprotocol/sdk": "^1.0.0"
-  },
-  "devDependencies": {
-    "bun-types": "*"
   }
 }

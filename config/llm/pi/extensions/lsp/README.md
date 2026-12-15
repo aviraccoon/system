@@ -269,7 +269,7 @@ The extension auto-detects the flavor per server root and picks the right comman
 <details>
 <summary>How flavor detection works</summary>
 
-It walks up from the server root to the nearest `node_modules/typescript` (inside the container when one is used, else on the host) — `lib/tsserver.js` present ⇒ classic (`typescript-language-server`), absent ⇒ TS7 (`tsc --lsp --stdio`). The devcontainer container-probe looks for `tsc`, so `_containerInstall` for TypeScript projects should install **both** `typescript-language-server` and `typescript` — a fresh container for a TS ≤6 project still needs the classic server after detection picks it. The TS7 native server reports diagnostics via the pull model (`textDocument/diagnostic`) instead of pushing; the client polls after opens/edits/saves/watcher events when the server advertises `diagnosticProvider`.
+It walks up from the server root to the nearest `node_modules/typescript` (inside the container when one is used, else on the host). `lib/tsserver.js` present selects classic (`typescript-language-server`), absent selects TS7 (`tsc --lsp --stdio`). With no `typescript` package up the tree, it probes `tsc --version` and picks TS7 when the major is 7 or later, classic otherwise. The devcontainer container-probe looks for `tsc`, so `_containerInstall` for TypeScript projects should install **both** `typescript-language-server` and `typescript`: a fresh container for a TS ≤6 project still needs the classic server after detection picks it. The TS7 native server reports diagnostics via the pull model (`textDocument/diagnostic`) instead of pushing; the client polls after opens/edits/saves/watcher events when the server advertises `diagnosticProvider`.
 
 </details>
 

@@ -6,9 +6,10 @@
  * Skipped in the normal `mise tree-check config/llm/pi` run and for any server binary not on
  * PATH (add it via nix/homebrew or `nix shell nixpkgs#<pkg>` to include it).
  *
- * Host TS: this repo's root resolves its classic typescript install (classic
- * server, push diagnostics). TS7 native: set LSP_E2E_TS7_ROOT to a devcontainer
- * project on TS7 to exercise `tsc --lsp` (native server, pull diagnostics).
+ * Host TS classic: set LSP_E2E_TS_CLASSIC_ROOT to a project with a TypeScript
+ * ≤6 package in its node_modules (classic server, push diagnostics). TS7 native:
+ * set LSP_E2E_TS7_ROOT to a devcontainer project on TS7 to exercise `tsc --lsp`
+ * (native server, pull diagnostics).
  */
 
 import { afterAll, describe, expect, test } from "bun:test";
@@ -37,6 +38,10 @@ import { statusReport } from "./status";
 import { WatchChangeType } from "./watcher";
 
 const E2E = process.env.LSP_E2E === "1";
+const classicTypescript = process.env.LSP_E2E_TS_CLASSIC_ROOT
+  ? path.join(process.env.LSP_E2E_TS_CLASSIC_ROOT, "node_modules", "typescript")
+  : "";
+const hasClassicTs = classicTypescript !== "" && fs.existsSync(path.join(classicTypescript, "package.json"));
 const d = E2E ? describe : describe.skip;
 d("e2e", () => {
   const tmpDirs: string[] = [];
@@ -74,8 +79,8 @@ d("e2e", () => {
     return client;
   }
 
-  /** Host-mode classic-TS client. Default root: this repo (walk-up resolves ts-classic). Pass a root to root at a fixture. */
-  async function startHostTs(root = path.resolve(import.meta.dir, "..", "..")): Promise<LspClient> {
+  /** Host-mode classic-TS client rooted at a fixture with a classic TypeScript package linked in. */
+  async function startHostTs(root: string): Promise<LspClient> {
     const flavor = await detectTsFlavor(root, null);
     expect(flavor).toBe("ts-classic");
     const client = await createClient(
@@ -86,6 +91,11 @@ d("e2e", () => {
     );
     clients.push(client);
     return client;
+  }
+
+  function linkClassicTypescript(dir: string): void {
+    fs.mkdirSync(path.join(dir, "node_modules"), { recursive: true });
+    fs.symlinkSync(classicTypescript, path.join(dir, "node_modules", "typescript"));
   }
 
   /** Wait until diagnostics appear for a host file (or timeout). */
@@ -100,114 +110,145 @@ d("e2e", () => {
     return client.diagnostics.get(uri) ?? [];
   }
 
-  test("typescript (host, classic TS ≤6): diagnostics for injected error", async () => {
-    const client = await startHostTs();
-    expect(client.pullDiagnostics).toBe(false);
-    const file = path.join(path.resolve(import.meta.dir, "..", ".."), "extensions", "lsp", "servers.ts");
-    await syncFile(client, file); // open (registers interest)
-    const src = await fs.promises.readFile(file, "utf-8");
-    await syncFile(client, file, `${src}\nconst __e2e_broken: number = "not a number";\n`);
-    const diags = await waitForDiagnostics(client, file);
-    expect(diags.some((d) => d.message.includes("not assignable"))).toBe(true);
-  }, 60_000);
+  test.skipIf(!hasClassicTs)(
+    "typescript (host, classic TS ≤6): diagnostics for injected error",
+    async () => {
+      const dir = mkFixture("diag", {
+        "package.json": '{"name":"e2e-diag","type":"module"}',
+        "a.ts": "export const fine: number = 1;\n",
+      });
+      linkClassicTypescript(dir);
+      const client = await startHostTs(dir);
+      expect(client.pullDiagnostics).toBe(false);
+      const file = path.join(dir, "a.ts");
+      await syncFile(client, file); // open (registers interest)
+      const src = await fs.promises.readFile(file, "utf-8");
+      await syncFile(client, file, `${src}\nconst __e2e_broken: number = "not a number";\n`);
+      const diags = await waitForDiagnostics(client, file);
+      expect(diags.some((d) => d.message.includes("not assignable"))).toBe(true);
+    },
+    60_000,
+  );
 
-  test("typescript (host, classic): hover with multi-byte UTF-8 does not desync framing", async () => {
-    // Regression: the transport once accumulated stdout as a string but
-    // sliced frames by Content-Length BYTES — one multi-byte message silently
-    // corrupted every response after it ("symbols work, hover times out").
-    // A JSDoc with non-ASCII forces multibyte bytes into the hover response;
-    // the FOLLOW-UP request proves the stream is still framed.
-    const client = await startHostTs();
-    const dir = mkFixture("utf8", {
-      "unicode.ts":
-        '/** Greets with → and ✓ ünïcode */\nexport function hello(nme: string): string {\n  return "héöllo " + nme + " — ✓";\n}\nhello("wörld");\n',
-    });
-    const file = path.join(dir, "unicode.ts");
-    await syncFile(client, file);
-    const uri = fileToUri(file);
-    const hover = await client.request("textDocument/hover", {
-      textDocument: { uri },
-      position: { line: 4, character: 1 },
-    });
-    expect(hover).not.toBeNull();
-    // follow-up request on the same connection proves framing survived
-    const symbols = (await client.request("textDocument/documentSymbol", {
-      textDocument: { uri },
-    })) as DocumentSymbol[];
-    expect(symbols.length).toBeGreaterThan(0);
-  }, 90_000);
+  test.skipIf(!hasClassicTs)(
+    "typescript (host, classic): hover with multi-byte UTF-8 does not desync framing",
+    async () => {
+      // Regression: the transport once accumulated stdout as a string but
+      // sliced frames by Content-Length BYTES — one multi-byte message silently
+      // corrupted every response after it ("symbols work, hover times out").
+      // A JSDoc with non-ASCII forces multibyte bytes into the hover response;
+      // the FOLLOW-UP request proves the stream is still framed.
+      const dir = mkFixture("utf8", {
+        "package.json": '{"name":"e2e-utf8","type":"module"}',
+        "unicode.ts":
+          '/** Greets with → and ✓ ünïcode */\nexport function hello(nme: string): string {\n  return "héöllo " + nme + " — ✓";\n}\nhello("wörld");\n',
+      });
+      linkClassicTypescript(dir);
+      const client = await startHostTs(dir);
+      const file = path.join(dir, "unicode.ts");
+      await syncFile(client, file);
+      const uri = fileToUri(file);
+      const hover = await client.request("textDocument/hover", {
+        textDocument: { uri },
+        position: { line: 4, character: 1 },
+      });
+      expect(hover).not.toBeNull();
+      // follow-up request on the same connection proves framing survived
+      const symbols = (await client.request("textDocument/documentSymbol", {
+        textDocument: { uri },
+      })) as DocumentSymbol[];
+      expect(symbols.length).toBeGreaterThan(0);
+    },
+    90_000,
+  );
 
-  test("typescript (host, classic): didChange updates diagnostics", async () => {
-    const client = await startHostTs();
-    const dir = mkFixture("didchange", {
-      "editable.ts": "export const fine: number = 1;\n",
-    });
-    const file = path.join(dir, "editable.ts");
-    await syncFile(client, file);
-    // let the server settle on the clean file, then verify no type error
-    await new Promise((r) => setTimeout(r, 3000));
-    expect((client.diagnostics.get(fileToUri(file)) ?? []).every((d) => !d.message.includes("not assignable"))).toBe(
-      true,
-    );
-    // introduce an error via didChange (no disk write)
-    await syncFile(client, file, 'export const fine: number = "oops";\n');
-    const broken = await waitForDiagnostics(client, file);
-    expect(broken.some((d) => d.message.includes("not assignable"))).toBe(true);
-  }, 90_000);
+  test.skipIf(!hasClassicTs)(
+    "typescript (host, classic): didChange updates diagnostics",
+    async () => {
+      const dir = mkFixture("didchange", {
+        "package.json": '{"name":"e2e-didchange","type":"module"}',
+        "editable.ts": "export const fine: number = 1;\n",
+      });
+      linkClassicTypescript(dir);
+      const client = await startHostTs(dir);
+      const file = path.join(dir, "editable.ts");
+      await syncFile(client, file);
+      // let the server settle on the clean file, then verify no type error
+      await new Promise((r) => setTimeout(r, 3000));
+      expect((client.diagnostics.get(fileToUri(file)) ?? []).every((d) => !d.message.includes("not assignable"))).toBe(
+        true,
+      );
+      // introduce an error via didChange (no disk write)
+      await syncFile(client, file, 'export const fine: number = "oops";\n');
+      const broken = await waitForDiagnostics(client, file);
+      expect(broken.some((d) => d.message.includes("not assignable"))).toBe(true);
+    },
+    90_000,
+  );
 
-  test("typescript (host, classic): definition crosses files", async () => {
-    // Client rooted AT the fixture (package.json root marker): repo-rooted
-    // clients treat tmp files as orphan inferred projects and definition
-    // returns only the import statement instead of jumping to target.ts.
-    const dir = mkFixture("def", {
-      "package.json": '{"name":"e2e-def","type":"module"}',
-      "target.ts": "export function targetFn(n: number): number {\n  return n + 1;\n}\n",
-      "caller.ts": 'import { targetFn } from "./target";\nexport const r = targetFn(1);\n',
-    });
-    const client = await startHostTs(dir);
-    const file = path.join(dir, "caller.ts");
-    await syncFile(client, file);
-    await syncFile(client, path.join(dir, "target.ts"));
-    // targetFn call site: line 1, char 19
-    const def = (await client.request("textDocument/definition", {
-      textDocument: { uri: fileToUri(file) },
-      position: { line: 1, character: 19 },
-    })) as Array<{ uri?: string; targetUri?: string }>;
-    const flat = Array.isArray(def) ? def : [def];
-    const uris = flat.map((l) => l?.uri ?? l?.targetUri ?? "");
-    expect(uris.some((u) => u.endsWith("target.ts"))).toBe(true);
-  }, 90_000);
+  test.skipIf(!hasClassicTs)(
+    "typescript (host, classic): definition crosses files",
+    async () => {
+      // Client rooted AT the fixture (package.json root marker): repo-rooted
+      // clients treat tmp files as orphan inferred projects and definition
+      // returns only the import statement instead of jumping to target.ts.
+      const dir = mkFixture("def", {
+        "package.json": '{"name":"e2e-def","type":"module"}',
+        "target.ts": "export function targetFn(n: number): number {\n  return n + 1;\n}\n",
+        "caller.ts": 'import { targetFn } from "./target";\nexport const r = targetFn(1);\n',
+      });
+      linkClassicTypescript(dir);
+      const client = await startHostTs(dir);
+      const file = path.join(dir, "caller.ts");
+      await syncFile(client, file);
+      await syncFile(client, path.join(dir, "target.ts"));
+      // targetFn call site: line 1, char 19
+      const def = (await client.request("textDocument/definition", {
+        textDocument: { uri: fileToUri(file) },
+        position: { line: 1, character: 19 },
+      })) as Array<{ uri?: string; targetUri?: string }>;
+      const flat = Array.isArray(def) ? def : [def];
+      const uris = flat.map((l) => l?.uri ?? l?.targetUri ?? "");
+      expect(uris.some((u) => u.endsWith("target.ts"))).toBe(true);
+    },
+    90_000,
+  );
 
-  test("typescript (host, classic): call hierarchy incoming/outgoing", async () => {
-    // Validates the call-hierarchy protocol layer the post-edit caller warning
-    // is built on: prepareCallHierarchy on a declaration, then incoming/outgoing.
-    const dir = mkFixture("ch", {
-      "package.json": '{"name":"e2e-ch","type":"module"}',
-      "a.ts":
-        "export function top(): number {\n  return child();\n}\nexport function child(): number {\n  return 1;\n}\nexport function other(): number {\n  return top();\n}\n",
-    });
-    const client = await startHostTs(dir);
-    const file = path.join(dir, "a.ts");
-    await syncFile(client, file);
-    const uri = fileToUri(file);
+  test.skipIf(!hasClassicTs)(
+    "typescript (host, classic): call hierarchy incoming/outgoing",
+    async () => {
+      // Validates the call-hierarchy protocol layer the post-edit caller warning
+      // is built on: prepareCallHierarchy on a declaration, then incoming/outgoing.
+      const dir = mkFixture("ch", {
+        "package.json": '{"name":"e2e-ch","type":"module"}',
+        "a.ts":
+          "export function top(): number {\n  return child();\n}\nexport function child(): number {\n  return 1;\n}\nexport function other(): number {\n  return top();\n}\n",
+      });
+      linkClassicTypescript(dir);
+      const client = await startHostTs(dir);
+      const file = path.join(dir, "a.ts");
+      await syncFile(client, file);
+      const uri = fileToUri(file);
 
-    // Position on `child` in `export function child() {` (line 3 0-based, char 16).
-    const items = await prepareCallHierarchy(client, uri, { line: 3, character: 16 });
-    expect(items.some((i) => i.name === "child")).toBe(true);
-    const child = items.filter((i) => i.name === "child")[0];
-    expect(child).toBeTruthy();
+      // Position on `child` in `export function child() {` (line 3 0-based, char 16).
+      const items = await prepareCallHierarchy(client, uri, { line: 3, character: 16 });
+      expect(items.some((i) => i.name === "child")).toBe(true);
+      const child = items.filter((i) => i.name === "child")[0];
+      expect(child).toBeTruthy();
 
-    // child() is called from top().
-    const inc = await incomingCalls(client, child);
-    expect(inc.some((c) => c.from.name === "top")).toBe(true);
+      // child() is called from top().
+      const inc = await incomingCalls(client, child);
+      expect(inc.some((c) => c.from.name === "top")).toBe(true);
 
-    // top() calls child().
-    const topItems = await prepareCallHierarchy(client, uri, { line: 0, character: 16 });
-    const top = topItems.filter((i) => i.name === "top")[0];
-    expect(top).toBeTruthy();
-    const out = await outgoingCalls(client, top);
-    expect(out.some((c) => c.to.name === "child")).toBe(true);
-  }, 90_000);
+      // top() calls child().
+      const topItems = await prepareCallHierarchy(client, uri, { line: 0, character: 16 });
+      const top = topItems.filter((i) => i.name === "top")[0];
+      expect(top).toBeTruthy();
+      const out = await outgoingCalls(client, top);
+      expect(out.some((c) => c.to.name === "child")).toBe(true);
+    },
+    90_000,
+  );
 
   const ts7Root = process.env.LSP_E2E_TS7_ROOT ?? "";
   test.skipIf(!ts7Root || !fs.existsSync(ts7Root))(

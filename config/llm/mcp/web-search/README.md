@@ -66,4 +66,4 @@ Pi uses its own in-tree web-search extension (`config/llm/pi/extensions/web-sear
 | `providers/{kagi,tavily,claude,zai}.ts` | Provider clients + adapters. |
 | `providers/*.test.ts` | Tests for formatting + request-body mapping. |
 | `mcp-app.html` | Self-contained iframe UI. Hand-written JSON-RPC over `postMessage` — no bundler. |
-| `package.json` | `@modelcontextprotocol/sdk` + `@modelcontextprotocol/ext-apps` + `bun-types`. |
+| `package.json` | `@modelcontextprotocol/sdk` + `@modelcontextprotocol/ext-apps`. |

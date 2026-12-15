@@ -33,20 +33,21 @@ export interface PathMap {
 }
 
 /**
- * TypeScript flavor, decided by the workspace's `typescript` package layout.
+ * TypeScript flavor, decided by the workspace's `typescript` package layout or,
+ * when no package is installed, the global `tsc` version.
  *
  * TS7 (the native Go build, "typescript-go") ships NO `lib/tsserver.js` — its
  * own `tsc --lsp` speaks LSP directly. The classic `typescript-language-server`
  * spawns `lib/tsserver.js`, so it only works against TS ≤6. When a `typescript`
- * package is found, `lib/tsserver.js` present ⇒ classic (ts-classic), absent ⇒
- * native (ts7). No `typescript` anywhere up the tree ⇒ ts-classic — native is
- * only chosen on positive evidence (a typescript package without tsserver.js),
- * so a host/container with only a stray classic `tsc` never gets `--lsp`
- * passed to it (classic tsc has no such flag).
+ * package is found, `lib/tsserver.js` present selects classic (ts-classic),
+ * absent selects native (ts7). With no `typescript` package up the tree, the
+ * global `tsc --version` decides: major 7 or later selects ts7; anything else,
+ * or an unreadable version, selects ts-classic (so a stray classic `tsc` never
+ * gets `--lsp` passed to it).
  */
 export type TsFlavor = "ts7" | "ts-classic";
 
-const TS_FLAVOR_PROBE_SCRIPT = `
+export const TS_FLAVOR_PROBE_SCRIPT = `
 d="$1"
 while true; do
   if [ -f "$d/node_modules/typescript/package.json" ]; then
@@ -60,21 +61,44 @@ while true; do
   [ "$d" = "/" ] && break
   d=$(dirname "$d")
 done
-echo ts-classic
+major=$(tsc --version 2>/dev/null | sed -n 's/^Version \\([0-9][0-9]*\\)\\..*/\\1/p')
+if [ -n "$major" ] && [ "$major" -ge 7 ]; then
+  echo ts7
+else
+  echo ts-classic
+fi
 `;
+
+/** Parse `tsc --version` output; only major 7 or later selects the native server. */
+export function tsFlavorFromVersion(output: string | null): TsFlavor {
+  const major = output?.match(/^Version\s+(\d+)\./m)?.[1];
+  return major !== undefined && Number(major) >= 7 ? "ts7" : "ts-classic";
+}
+
+type TscVersionProbe = () => Promise<string | null>;
+
+/** Run `tsc --version`; null when the command is missing or fails. */
+export async function probeTscVersion(command = "tsc"): Promise<string | null> {
+  try {
+    const { stdout } = await execFile(command, ["--version"], { timeout: 5000 });
+    return stdout;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Detect the TypeScript flavor for the project at `root` (host path).
  * Walks up from the server root looking for the nearest `typescript` package —
  * the same resolution order the classic server uses (workspace-local first,
- * then anything resolvable above it). In container mode the probe runs inside
- * the container (node_modules typically lives only there); on the host it
- * checks the filesystem directly.
+ * then anything resolvable above it). With no package found, probes `tsc
+ * --version` (in the container when one is used, else on the host).
  */
 export async function detectTsFlavor(
   root: string,
   target: ContainerTarget | null,
   transport?: DockerTransport,
+  probeTsc: TscVersionProbe = probeTscVersion,
 ): Promise<TsFlavor> {
   if (target) {
     const containerRoot = pathToServer(root, target.pathMap);
@@ -94,7 +118,7 @@ export async function detectTsFlavor(
     const parent = path.dirname(dir);
     dir = parent === dir ? undefined : parent;
   }
-  return "ts-classic";
+  return tsFlavorFromVersion(await probeTsc());
 }
 
 export interface ContainerTarget {
