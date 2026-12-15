@@ -75,14 +75,14 @@ const FLAGS: FlagSpec[] = [
     type: "string",
     synopsis: "--project P",
     usage: "--project <query>",
-    help: "project to move the entry to",
+    help: "project for the entry or alias",
   },
   {
     key: "task",
     type: "string",
     synopsis: "--task T",
     usage: "--task <query>",
-    help: "task on the target (or current) project",
+    help: "task for the entry or alias",
   },
   {
     key: "before",
@@ -146,18 +146,27 @@ const FLAGS: FlagSpec[] = [
   { key: "help", type: "boolean", short: "h", global: true, synopsis: "", usage: "-h, --help", help: "this help" },
 ];
 
+const ALIAS_USAGE = "alias: expected nothing, list/ls, <name> --project <project> [--task <task>], or -r <name>";
+
 const aliasHandler: Handler<Deps, CmdResult, Cli> = {
   min: 0,
-  max: 3,
+  max: 1,
   run: async (deps, p, cli) => {
     if (cli.remove) {
+      if (cli.project !== undefined || cli.task !== undefined) {
+        throw new UsageError("alias: -r cannot be combined with --project or --task");
+      }
       const err = arityError("alias -r", p.length, 1, 1);
       if (err) throw new UsageError(err);
       return aliasRemove(deps, p[0] ?? "");
     }
-    if (isAliasListForm(p)) return aliasList(deps);
-    if (p.length === 2 || p.length === 3) return aliasSet(deps, p[0] ?? "", p[1] ?? "", p[2]);
-    throw new UsageError("alias: expected nothing, list/ls, or <name> <project> [<task>]");
+    if (cli.project === undefined) {
+      if (cli.task !== undefined) throw new UsageError("alias: --task requires --project");
+      if (isAliasListForm(p)) return aliasList(deps);
+      throw new UsageError(ALIAS_USAGE);
+    }
+    if (p.length !== 1) throw new UsageError(ALIAS_USAGE);
+    return aliasSet(deps, p[0] ?? "", cli.project, cli.task);
   },
 };
 
@@ -172,13 +181,13 @@ const COMMANDS: CommandSpec<Deps, CmdResult, Cli>[] = [
   },
   {
     name: "start",
-    args: "start <project> [<task>]",
+    args: "start <project>",
     summary: "start a timer (stops the running one)",
-    flags: ["note", "offset"],
+    flags: ["note", "task", "offset"],
     handler: {
       min: 1,
-      max: 2,
-      run: async (deps, p, cli) => cmdStart(deps, p[0] ?? "", p[1], cli.note, { offset: cli.offset }),
+      max: 1,
+      run: async (deps, p, cli) => cmdStart(deps, p[0] ?? "", cli.task, cli.note, { offset: cli.offset }),
     },
   },
   {
@@ -196,13 +205,14 @@ const COMMANDS: CommandSpec<Deps, CmdResult, Cli>[] = [
   },
   {
     name: "log",
-    args: "log <hours> <project> [<task>]",
+    args: "log",
     summary: "log past time (1.5, 1:30, 90m)",
-    flags: ["note", "date"],
+    flags: ["hours", "project", "task", "note", "date"],
+    requiredFlags: ["hours", "project"],
     handler: {
-      min: 2,
-      max: 3,
-      run: async (deps, p, cli) => cmdLog(deps, p[0] ?? "", p[1] ?? "", p[2], cli.date, cli.note),
+      min: 0,
+      max: 0,
+      run: async (deps, _p, cli) => cmdLog(deps, cli.hours ?? "", cli.project ?? "", cli.task, cli.date, cli.note),
     },
   },
   {
@@ -307,8 +317,10 @@ const COMMANDS: CommandSpec<Deps, CmdResult, Cli>[] = [
   { name: "alias", args: "alias [list|ls]", summary: "list aliases", handler: aliasHandler },
   {
     name: "alias",
-    args: "alias <name> <project> [<task>]",
+    args: "alias <name>",
     summary: "set an alias (resolved once, stored by id)",
+    flags: ["project", "task"],
+    requiredFlags: ["project"],
     handler: aliasHandler,
   },
   {
@@ -340,7 +352,7 @@ const SPEC: CliSpec<Deps, CmdResult, Cli> = {
   usage: "harvest [<command>] [args] [flags]",
   intro: `no command = status. Project/task args are fuzzy-matched; a numeric arg
 matches by id. Set aliases for the common cases (harvest alias acme
-"Acme Website" Development).
+--project "Acme Website" --task Development).
 
 setup: create a Personal Access Token (not an OAuth2 app) at
 https://id.getharvest.com/developers (Developers section), then store it via

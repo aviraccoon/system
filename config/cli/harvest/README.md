@@ -26,11 +26,11 @@ Override `vault`, `item`, or the field names if your 1Password item differs. `ho
 |---|---|
 | `harvest` | status (default) |
 | `harvest status` | running timer + today's entries and total |
-| `harvest start acme dev -n "fixing login"` | start a timer (stops any running one) |
-| `harvest start acme dev --offset 25m` | start, crediting time already spent |
+| `harvest start acme --task dev -n "fixing login"` | start a timer (stops any running one) |
+| `harvest start acme --task dev --offset 25m` | start, crediting time already spent |
 | `harvest stop` | stop the running timer |
 | `harvest resume [<id>]` | continue a stopped entry (default: today's stopped entry touched most recently); stops any running timer |
-| `harvest log 1:30 acme dev --date 2026-09-14` | log past time; hours: `1.5`, `1:30`, `90m` |
+| `harvest log --hours 1:30 --project acme --task dev --date 2026-09-14` | log past time; hours: `1.5`, `1:30`, `90m` |
 | `harvest edit <id> [--hours H] [-n text] [--date D] [--project P] [--task T] [--before ID \| --after ID]` | edit an entry; `--project`/`--task` move it; `--before`/`--after` reorder same-day entries |
 | `harvest delete <id> [--force]` | delete; prints the note to re-paste; prompts on a TTY, agents use `--force` |
 | `harvest today` | today's entries and total |
@@ -41,7 +41,7 @@ Override `vault`, `item`, or the field names if your 1Password item differs. `ho
 | `harvest projects` | list projects + refresh cache |
 | `harvest tasks acme` | list tasks assigned to a project |
 | `harvest alias [list\|ls]` | list aliases |
-| `harvest alias acme "Acme Website" Development` | set an alias (task optional) |
+| `harvest alias acme --project "Acme Website" --task Development` | set an alias (task optional) |
 | `harvest alias -r acme` | remove an alias |
 | `harvest whoami` | auth check: user, timer mode, cache state |
 | `harvest backup [--out <path>]` | write a JSON snapshot of time entries, projects, company, and user (default `~/.local/share/harvest/backups/`) |

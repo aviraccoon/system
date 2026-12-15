@@ -1015,7 +1015,10 @@ export async function cmdTasks(deps: Deps, projectQuery: string): Promise<CmdRes
 export function aliasList(deps: Deps): CmdResult {
   const names = Object.keys(deps.cfg.aliases).sort();
   if (names.length === 0)
-    return { text: "no aliases (set with: harvest alias <name> <project> [<task>])", json: { aliases: {} } };
+    return {
+      text: "no aliases (set with: harvest alias <name> --project <project> [--task <task>])",
+      json: { aliases: {} },
+    };
   const lines = names.map((n) => {
     const a = deps.cfg.aliases[n];
     if (!a) return `  ${n}`;

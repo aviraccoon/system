@@ -11,15 +11,33 @@ import {
   isAliasListForm,
   parseCli,
 } from "./harvest";
-import { apiStub, makeDeps } from "./test-support";
+import { apiStub, assignment, makeDeps, timeEntry } from "./test-support";
 
 describe("parseCli", () => {
-  test("positionals and flags", () => {
-    const c = parseCli(["log", "1:30", "acme", "dev", "--date", "2026-09-14", "-n", "note text", "--json"]);
-    expect(c.positionals).toEqual(["log", "1:30", "acme", "dev"]);
-    expect(c.date).toBe("2026-09-14");
-    expect(c.note).toBe("note text");
-    expect(c.json).toBe(true);
+  test("log takes every field as a flag", () => {
+    const c = parseCli([
+      "log",
+      "--hours",
+      "1:30",
+      "--project",
+      "acme",
+      "--task",
+      "dev",
+      "--date",
+      "2026-09-14",
+      "-n",
+      "note text",
+      "--json",
+    ]);
+    expect(c.positionals).toEqual(["log"]);
+    expect([c.hours, c.project, c.task, c.date, c.note, c.json]).toEqual([
+      "1:30",
+      "acme",
+      "dev",
+      "2026-09-14",
+      "note text",
+      true,
+    ]);
   });
 
   test("no command means empty positionals", () => {
@@ -31,7 +49,7 @@ describe("parseCli", () => {
   });
 
   test("bad date format throws", () => {
-    expect(() => parseCli(["log", "1", "a", "--date", "tomorrow"])).toThrow(/yyyy-mm-dd/);
+    expect(() => parseCli(["log", "--hours", "1", "--project", "a", "--date", "tomorrow"])).toThrow(/yyyy-mm-dd/);
   });
 
   test("--group-by parses dim and rejects others", () => {
@@ -53,15 +71,26 @@ describe("parseCli", () => {
     expect(() => parseCli(["day", "2026-12-11", "--date", "2026-12-11"])).toThrow(/Unknown option/);
   });
 
-  test("--offset parses", () => {
-    expect(parseCli(["start", "acme", "--offset", "25m"]).offset).toBe("25m");
+  test("start parses --task and --offset", () => {
+    const c = parseCli(["start", "acme", "--task", "dev", "--offset", "25m"]);
+    expect(c.positionals).toEqual(["start", "acme"]);
+    expect([c.task, c.offset]).toEqual(["dev", "25m"]);
     expect(parseCli(["start", "acme"]).offset).toBeUndefined();
+  });
+
+  test("alias forms parse", () => {
+    expect(parseCli(["alias"]).positionals).toEqual(["alias"]);
+    expect(parseCli(["alias", "list"]).positionals).toEqual(["alias", "list"]);
+    const set = parseCli(["alias", "web", "--project", "acme", "--task", "dev"]);
+    expect(set.positionals).toEqual(["alias", "web"]);
+    expect([set.project, set.task]).toEqual(["acme", "dev"]);
+    expect(parseCli(["alias", "-r", "acme"]).remove).toBe(true);
   });
 
   test("edit accepts --before and --after", () => {
     expect(parseCli(["edit", "10", "--before", "20"]).before).toBe("20");
     expect(parseCli(["edit", "10", "--after", "20"]).after).toBe("20");
-    expect(() => parseCli(["log", "1", "x", "--before", "2"])).toThrow(/Unknown option/);
+    expect(() => parseCli(["log", "--before", "2"])).toThrow(/Unknown option/);
   });
 
   test("backup accepts --out", () => {
@@ -141,8 +170,16 @@ describe("helpText", () => {
   test("a command with several forms lists every usage", () => {
     const text = helpText(parseCli(["alias", "--help"]));
     expect(text).toContain("harvest alias [list|ls]");
-    expect(text).toContain("harvest alias <name> <project> [<task>]");
+    expect(text).toContain("harvest alias <name> --project P [--task T]");
     expect(text).toContain("harvest alias -r <name>");
+  });
+
+  test("log help lists its flags", () => {
+    const text = helpText(parseCli(["log", "--help"]));
+    expect(text).toContain("usage: harvest log --hours H --project P [--task T] [-n text] [--date D]");
+    expect(text).toContain("--hours <hours>");
+    expect(text).toContain("--project <query>");
+    expect(text).toContain("--task <query>");
   });
 
   test("delete has its own help", () => {
@@ -173,10 +210,11 @@ describe("helpText", () => {
     const text = helpText(parseCli(["--help"]));
     expect(text).toContain("usage: harvest [<command>]");
     expect(text).toContain("run harvest <command> --help");
-    expect(text).toContain("alias <name> <project> [<task>]");
+    expect(text).toContain("alias <name> --project P [--task T]");
     expect(text).toContain("resume [<entry-id>]");
     expect(text).toContain("delete <entry-id> [--force]");
-    expect(text).toContain("start <project> [<task>] [-n text] [--offset DUR]");
+    expect(text).toContain("start <project> [-n text] [--task T] [--offset DUR]");
+    expect(text).toContain("log --hours H --project P [--task T] [-n text] [--date D]");
     expect(text).toContain("today [--conceal] [--group-by DIM]");
     expect(text).toContain("day <yyyy-mm-dd> [--conceal] [--group-by DIM]");
     expect(text).toContain("backup [--out FILE]");
@@ -186,6 +224,140 @@ describe("helpText", () => {
   test("no help flag means no help text", () => {
     expect(helpText(parseCli(["resume"]))).toBeNull();
     expect(helpText(parseCli(["status", "--conceal"]))).toBeNull();
+  });
+});
+
+describe("handler wiring", () => {
+  test("start passes --task to cmdStart", async () => {
+    const bodies: unknown[] = [];
+    const api = apiStub({
+      me: [{ id: 7, first_name: "A", last_name: "B", email: "a@b.c" }],
+      projectAssignments: [
+        [
+          assignment({ id: 10, name: "Website" }, "Acme", [
+            { id: 20, name: "Development" },
+            { id: 21, name: "Design" },
+          ]),
+        ],
+      ],
+      timeEntries: [[]],
+      company: [{ wants_timestamp_timers: false }],
+      createTimeEntry: [
+        (body: unknown) => {
+          bodies.push(body);
+          return Promise.resolve(timeEntry({ id: 200, is_running: true }));
+        },
+      ],
+    });
+    const { deps } = makeDeps(api);
+    const cli = parseCli(["start", "website", "--task", "design", "-n", "x"]);
+    const handler = handlerFor("start");
+    if (!handler) throw new Error("missing start handler");
+    await handler.run(deps, ["website"], cli);
+    expect(bodies[0]).toEqual({ project_id: 10, task_id: 21, spent_date: "2026-09-15", notes: "x" });
+  });
+
+  test("log passes hours, project, task, date, and note from flags", async () => {
+    const bodies: unknown[] = [];
+    const api = apiStub({
+      me: [{ id: 7, first_name: "A", last_name: "B", email: "a@b.c" }],
+      projectAssignments: [
+        [
+          assignment({ id: 10, name: "Website" }, "Acme", [
+            { id: 20, name: "Development" },
+            { id: 21, name: "Design" },
+          ]),
+        ],
+      ],
+      company: [{ wants_timestamp_timers: false }],
+      createTimeEntry: [
+        (body: unknown) => {
+          bodies.push(body);
+          return Promise.resolve(timeEntry({ id: 300, hours: 1.5, spent_date: "2026-09-14", notes: "catch-up" }));
+        },
+      ],
+    });
+    const { deps } = makeDeps(api);
+    const cli = parseCli([
+      "log",
+      "--hours",
+      "1:30",
+      "--project",
+      "website",
+      "--task",
+      "design",
+      "--date",
+      "2026-09-14",
+      "-n",
+      "catch-up",
+    ]);
+    const handler = handlerFor("log");
+    if (!handler) throw new Error("missing log handler");
+    await handler.run(deps, [], cli);
+    expect(bodies[0]).toEqual({
+      project_id: 10,
+      task_id: 21,
+      spent_date: "2026-09-14",
+      hours: 1.5,
+      notes: "catch-up",
+    });
+  });
+
+  test("alias set passes --project and --task to aliasSet", async () => {
+    const api = apiStub({
+      projectAssignments: [[assignment({ id: 10, name: "Website" }, "Acme", [{ id: 20, name: "Development" }])]],
+    });
+    const { deps, configs } = makeDeps(api);
+    const cli = parseCli(["alias", "web", "--project", "Website", "--task", "Development"]);
+    const handler = handlerFor("alias");
+    if (!handler) throw new Error("missing alias handler");
+    await handler.run(deps, ["web"], cli);
+    expect(configs[0]?.aliases.web).toEqual({
+      projectId: 10,
+      projectName: "Website",
+      taskId: 20,
+      taskName: "Development",
+    });
+  });
+
+  test("alias list, list, and ls all list", async () => {
+    const { deps } = makeDeps(apiStub({}));
+    const handler = handlerFor("alias");
+    if (!handler) throw new Error("missing alias handler");
+    for (const args of [[], ["list"], ["ls"]]) {
+      const result = await handler.run(deps, args, parseCli(["alias", ...args]));
+      expect(result.text).toContain("no aliases");
+      expect(result.json).toEqual({ aliases: {} });
+    }
+  });
+
+  test("alias -r removes the named alias", async () => {
+    const { deps, configs } = makeDeps(apiStub({}), {
+      aliases: { web: { projectId: 10, projectName: "Website", taskId: null, taskName: null } },
+    });
+    const cli = parseCli(["alias", "-r", "web"]);
+    const handler = handlerFor("alias");
+    if (!handler) throw new Error("missing alias handler");
+    const result = await handler.run(deps, ["web"], cli);
+    expect(result.text).toBe("removed alias web");
+    expect(configs[0]?.aliases).toEqual({});
+  });
+
+  test("alias rejects a set without --project and conflicting flags", async () => {
+    const { deps } = makeDeps(apiStub({}));
+    const handler = handlerFor("alias");
+    if (!handler) throw new Error("missing alias handler");
+    await expect(handler.run(deps, ["web"], parseCli(["alias", "web"]))).rejects.toThrow(/--project <project>/);
+    await expect(handler.run(deps, ["web"], parseCli(["alias", "web", "--task", "dev"]))).rejects.toThrow(
+      "--task requires --project",
+    );
+    await expect(handler.run(deps, ["web"], parseCli(["alias", "web", "-r", "--project", "x"]))).rejects.toThrow(
+      /cannot be combined/,
+    );
+    await expect(handler.run(deps, ["web"], parseCli(["alias", "web", "-r", "--task", "dev"]))).rejects.toThrow(
+      /cannot be combined/,
+    );
+    await expect(handler.run(deps, [], parseCli(["alias", "--project", "x"]))).rejects.toThrow(/expected nothing/);
   });
 });
 
@@ -238,6 +410,30 @@ describe("CLI process", () => {
     const result = await runHarvest("constructor");
     expect(result.code).toBe(2);
     expect(result.stderr).toContain('unknown command "constructor"');
+  });
+
+  test("old positional forms are rejected", async () => {
+    const log = await runHarvest("log", "1:30", "acme");
+    expect(log.code).toBe(2);
+    expect(log.stderr).toContain("log: too many arguments");
+    const logStray = await runHarvest("log", "--hours", "1:30", "--project", "acme", "stray");
+    expect(logStray.code).toBe(2);
+    expect(logStray.stderr).toContain("log: too many arguments");
+    const start = await runHarvest("start", "acme", "dev");
+    expect(start.code).toBe(2);
+    expect(start.stderr).toContain("start: too many arguments");
+    const alias = await runHarvest("alias", "acme", "Acme Website");
+    expect(alias.code).toBe(2);
+    expect(alias.stderr).toContain("alias: too many arguments");
+  });
+
+  test("missing required flags exit 2 naming them", async () => {
+    const both = await runHarvest("log");
+    expect(both.code).toBe(2);
+    expect(both.stderr).toContain("log: missing required flags --hours, --project");
+    const project = await runHarvest("log", "--hours", "1:30");
+    expect(project.code).toBe(2);
+    expect(project.stderr).toContain("log: missing required flag --project");
   });
 });
 

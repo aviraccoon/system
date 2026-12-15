@@ -28,7 +28,9 @@ describe("alias commands", () => {
 
   test("empty list shows the set hint", () => {
     const { deps } = makeDeps(apiStub({}));
-    expect(aliasList(deps).text).toBe("no aliases (set with: harvest alias <name> <project> [<task>])");
+    expect(aliasList(deps).text).toBe(
+      "no aliases (set with: harvest alias <name> --project <project> [--task <task>])",
+    );
   });
 });
 
