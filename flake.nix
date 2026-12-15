@@ -58,18 +58,13 @@
         # ssh port through it, so the simultaneous connections nix opens for
         # parallel remote builds overflow the queue and the kernel resets the
         # excess; libssh reports that as `banner exchange: Broken pipe`. 128
-        # matches the macOS somaxconn default. The version guard throws on a
-        # libslirp bump so the new source is re-checked; --replace-fail fails
-        # the build if the line changes without a version bump.
-        libslirp =
-          if prev.libslirp.version == "4.9.7" then
-            prev.libslirp.overrideAttrs (old: {
-              postPatch = (old.postPatch or "") + ''
-                substituteInPlace src/socket.c --replace-fail "listen(s, 1)" "listen(s, 128)"
-              '';
-            })
-          else
-            throw "libslirp ${prev.libslirp.version}: check the flake.nix backlog workaround (src/socket.c listen(s, 1)); delete the libslirp entry or update its version guard";
+        # matches the macOS somaxconn default. Drop this when libslirp stops
+        # using 1: --replace-fail fails the build if the line changes.
+        libslirp = prev.libslirp.overrideAttrs (old: {
+          postPatch = (old.postPatch or "") + ''
+            substituteInPlace src/socket.c --replace-fail "listen(s, 1)" "listen(s, 128)"
+          '';
+        });
       };
 
       # Unstable packages for when stable is too outdated
