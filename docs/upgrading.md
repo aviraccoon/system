@@ -45,9 +45,9 @@ gh api repos/NixOS/nixpkgs/contents/pkgs/tools/package-management/lix/default.ni
 ## Changelogs
 
 - nix-darwin: https://github.com/LnL7/nix-darwin/blob/master/CHANGELOG
-- home-manager: https://nix-community.github.io/home-manager/release-notes/rl-2605.html
+- home-manager: https://nix-community.github.io/home-manager/release-notes/rl-2611.html
 
-Note: The URL includes the release version (e.g. `rl-2605.html`). Update it when changing the release branch (e.g. `rl-2611.html`).
+Note: The URL includes the release version; update it when changing the release branch.
 - nixpkgs: https://nixos.org/manual/nixos/stable/release-notes.html
 - lix: https://docs.lix.systems/manual/lix/nightly/release-notes/release-notes.html
 

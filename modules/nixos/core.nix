@@ -6,7 +6,10 @@
 
   nix.settings = {
     # Necessary for using flakes on this system.
-    experimental-features = "nix-command flakes";
+    experimental-features = [
+      "nix-command"
+      "flakes"
+    ];
   };
 
   programs.zsh.enable = true;
@@ -32,7 +35,7 @@
   # List packages installed in system profile. To search, run:
   # $ nix search wget
   environment.systemPackages = with pkgs; [
-    nixfmt-rfc-style
+    nixfmt
     git
     #  vim # Do not forget to add an editor to edit configuration.nix! The Nano editor is also installed by default.
     #  wget
