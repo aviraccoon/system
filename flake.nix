@@ -30,6 +30,11 @@
       url = "github:android/skills";
       flake = false;
     };
+    # Forepaw CLI, built from the repo's own flake at the stable release tag.
+    forepaw = {
+      url = "github:aviraccoon/forepaw/v0.4.0";
+      inputs.nixpkgs.follows = "nixpkgs-unstable";
+    };
   };
 
   outputs =
@@ -147,6 +152,7 @@
                   inherit pkgs-unstable;
                   inherit (config) systemFlakeDir;
                   android-skills = inputs.android-skills;
+                  forepawStable = inputs.forepaw.packages.${system}.default;
                 };
               }
             )
@@ -179,6 +185,7 @@
                   inherit pkgs-unstable;
                   inherit (config) systemFlakeDir;
                   android-skills = inputs.android-skills;
+                  forepawStable = inputs.forepaw.packages.${system}.default;
                 };
               }
             )

@@ -37,6 +37,28 @@
         "type": "github"
       }
     },
+    "forepaw": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs-unstable"
+        ],
+        "rust-overlay": "rust-overlay"
+      },
+      "locked": {
+        "lastModified": 1780655470,
+        "narHash": "sha256-PYrWDm5SYN4IkTrediIDNgZoNVZpZsT+UbcG8n47+FE=",
+        "owner": "aviraccoon",
+        "repo": "forepaw",
+        "rev": "470ce320cff7e7b5ccad08ab42aac1c17ec677f7",
+        "type": "github"
+      },
+      "original": {
+        "owner": "aviraccoon",
+        "ref": "v0.4.0",
+        "repo": "forepaw",
+        "type": "github"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -125,11 +147,33 @@
       "inputs": {
         "android-skills": "android-skills",
         "darwin": "darwin",
+        "forepaw": "forepaw",
         "home-manager": "home-manager",
         "nixos-hardware": "nixos-hardware",
         "nixpkgs": "nixpkgs_2",
         "nixpkgs-unstable": "nixpkgs-unstable",
         "sops-nix": "sops-nix"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "forepaw",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1779851998,
+        "narHash": "sha256-UkkMh3bX9QW4Luqkm98nUaOqKWrU6i65mUnph3WeSSw=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "6cddd512fa2bf7231f098d3a2f92f6e4cff71e0a",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
       }
     },
     "sops-nix": {

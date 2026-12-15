@@ -15,7 +15,7 @@ modules/
   darwin/          macOS system config (Homebrew, preferences, core settings)
   home-manager/    User-level config (shell, git, editors, LLM tools, 1Password)
   nixos/           NixOS system config (graphical, core, SPICE clipboard)
-packages/          Custom derivations (forepaw, Godot, TrenchBroom, Quake tools)
+packages/          Custom derivations (Godot, TrenchBroom, Quake tools)
 scripts/           Build helpers, VM scripts, winrun, package update checker
 secrets/           sops-nix encrypted secrets (GitHub, Kagi, Tailscale, LLM keys)
 tailscale/         Tailscale ACL policy + push script

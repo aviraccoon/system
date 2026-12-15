@@ -18,7 +18,6 @@ REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REGISTRY=(
   "applaymidi.nix:benwiggy/APPlayMIDI:v:false:"
   "ericw-tools.nix:ericwa/ericw-tools::true:"
-  "forepaw.nix:aviraccoon/forepaw:v:false:"
   "godot.nix:godotengine/godot::false:-stable"
   "librequake.nix:MissLavender-LQ/LibreQuake:v:true:"
   "trenchbroom.nix:TrenchBroom/TrenchBroom:v:false:"

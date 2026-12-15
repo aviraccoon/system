@@ -23,21 +23,6 @@ let
   librequake = pkgs.callPackage ../../packages/librequake.nix { };
   ericw-tools = if isDarwin then pkgs.callPackage ../../packages/ericw-tools.nix { } else null;
   vkquake = if isDarwin then pkgs.callPackage ../../packages/vkquake.nix { } else null;
-  forepaw = if isDarwin then pkgs.callPackage ../../packages/forepaw.nix { } else null;
-
-  # The `forepaw` command on PATH runs the dev build when one exists, so agents get
-  # the code under development without a switch; the debug profile wins over
-  # release, and only with neither built does it fall back to `forepaw-stable`, the
-  # pinned release.
-  forepaw-wrapper = pkgs.writeShellScriptBin "forepaw" ''
-    for profile in debug release; do
-      dev="${config.home.homeDirectory}/dev/personal/forepaw/target/$profile/forepaw"
-      if [[ -x "$dev" ]]; then
-        exec "$dev" "$@"
-      fi
-    done
-    exec ${forepaw}/bin/forepaw-stable "$@"
-  '';
 
   # GNU tool symlinks (Darwin): expose GNU versions as g-prefixed names alongside
   # BSD defaults at /usr/bin/. On Linux these utilities are already GNU by default.
@@ -105,6 +90,7 @@ in
     ./1password.nix
     ./direnv.nix
     ./fonts.nix
+    ./forepaw.nix
     ./git-hooks
     ./git.nix
     ./iterm2.nix
@@ -298,8 +284,6 @@ in
       # Custom packages not in nixpkgs
       lib.optionals isDarwin [
         ericw-tools # Quake map compiling (qbsp, vis, light)
-        forepaw # Desktop automation CLI for AI agents; installs forepaw-stable
-        forepaw-wrapper # `forepaw` on PATH: the dev build when present, else forepaw-stable
       ]
     ++ gnuWrappers;
 
