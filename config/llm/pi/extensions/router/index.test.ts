@@ -358,7 +358,9 @@ test("a pinned route with no registered model names source, model and endpoint",
   };
   const session = await start({ ui: { custom: [{ label: "row", route }] } });
   await session.session.prompt("/router");
-  const warning = session.ui?.notifications.find((note) => note.type === "warning" && note.message.includes("not a registered model"));
+  const warning = session.ui?.notifications.find(
+    (note) => note.type === "warning" && note.message.includes("not a registered model"),
+  );
   expect(warning?.message).toBe(
     "router: acme/missing pinned acme/fp8/priority is not a registered model yet; /reload once the catalogue loads",
   );
@@ -398,7 +400,9 @@ test("a pinned route whose provider cannot be selected warns with source, model 
   await session.session.prompt("/router");
   expect(
     session.ui?.notifications.some(
-      (note) => note.type === "warning" && note.message === "router: could not switch to acme/unauthed pinned acme/fp8/priority",
+      (note) =>
+        note.type === "warning" &&
+        note.message === "router: could not switch to acme/unauthed pinned acme/fp8/priority",
     ),
   ).toBe(true);
 });
