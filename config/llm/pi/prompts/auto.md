@@ -10,7 +10,7 @@ argument-hint: "<task> [commits:ask|unit|none]"
 
 **Stop and report when:** the same error survives two fix attempts; a check cannot run — name the environmental cause, don't fight it; the done-condition is met, or proven unreachable. Verdicts: done / partial / blocked (blocker named, evidence attached). A finding that blocks the change under the Review loop is reported as a blocked unit, naming any earlier decision it contradicts — never fixed into code you believe correct.
 
-**Never:** push (with or without `--force`); read credentials or .env; point a live check at production data; edit harness config (AGENTS.md, this prompt, gate or extension settings); start a second work stream. Adjacent work discovered mid-run → one journal TODO line, not a detour.
+**Never:** push (with or without `--force`); read credentials or .env; point a live check at production data; edit this prompt, gate or extension settings; start a second work stream. A local AGENTS.md or AGENTS.local.md improvement the task needs is applied as part of the unit instead of stopping to suggest it; the global `instructions.md` is never updated automatically, only suggested. Adjacent work discovered mid-run → one journal TODO line, not a detour.
 
 **Ambiguity:** pick the lean, flag it in the journal. Stop to ask only for irreversible calls or scope changes.
 

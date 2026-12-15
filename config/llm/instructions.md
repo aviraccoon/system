@@ -130,7 +130,7 @@ When you discover durable knowledge (patterns, gotchas, architectural decisions)
 - **Agent instructions** (personal workflow): suggest AGENTS.local.md update
 - **Still being figured out**: journal it
 
-Never edit AGENTS.md or AGENTS.local.md directly — suggest the change. If the user approves, suggest `/avi-init-agents`. Before suggesting a promotion, check whether the pattern has come up before — repetition is a signal it belongs somewhere durable.
+Suggest improvements to AGENTS.md or AGENTS.local.md when you notice them; outside an autonomous run, edit them only once the user approves. In an autonomous run (`/auto`), do not stop for that suggestion: apply the change if it is needed for the task. Never update the global `instructions.md` automatically, including in `/auto`; suggest those changes to the user. If the user approves an AGENTS.md or AGENTS.local.md edit, use `/avi-init-agents`. Before suggesting a promotion, check whether the pattern has come up before: repetition is a signal it belongs somewhere durable.
 
 ## Tests
 

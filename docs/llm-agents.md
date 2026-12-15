@@ -19,7 +19,7 @@ Knowledge is routed to the right durability level, not dumped in one place.
 | LLM personal instructions | Private workflow context, local paths, personal preferences | AGENTS.local.md (gitignored) |
 | Temporal context | Session history, work in progress, things still being figured out | Journal entries |
 
-Agents suggest AGENTS.md changes but don't edit directly. Repeated patterns in journals are signals to promote knowledge to a durable tier.
+Agents suggest AGENTS.md changes; in an autonomous run (`/auto`), a local AGENTS.md or AGENTS.local.md improvement the task needs is applied instead of pausing for approval. Global instructions (`instructions.md`) are never updated automatically, only suggested. Repeated patterns in journals are signals to promote knowledge to a durable tier.
 
 **No auto-memory.** Automatic memory extraction (reading past sessions to build a durable memory file) was tried and rejected. It creates a silo outside the repo, duplicates what journals + AGENTS.md do better, and the quality of automatic extraction is poor. The journal system is the memory system -- agents write during work, future agents read at session start.
 
