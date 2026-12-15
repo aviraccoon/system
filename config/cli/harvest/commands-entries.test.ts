@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { QueryParams } from "./api";
 import { cmdDelete, cmdEdit, cmdLog, cmdStart, noteHasLink } from "./commands";
 import type { HarvestConfig } from "./config";
 import { apiStub, assignment, makeDeps, timeEntry } from "./test-support";
@@ -199,6 +200,270 @@ describe("cmdEdit", () => {
   test("nothing to edit lists all fields", async () => {
     const { deps } = makeDeps(apiStub(base));
     expect(cmdEdit(deps, "55", {})).rejects.toThrow(/nothing to edit.*--project.*--task/);
+  });
+});
+
+describe("cmdEdit reorder", () => {
+  const me = { id: 7, first_name: "A", last_name: "B", email: "a@b.c" };
+  const mk = (id: number, taskId: number, taskName: string, hours: number, notes: string | null = null) =>
+    timeEntry({
+      id,
+      spent_date: "2026-09-15",
+      hours,
+      notes,
+      project: { id: 10, name: "Website" },
+      task: { id: taskId, name: taskName },
+    });
+  const a = mk(10, 20, "Development", 1, "build");
+  const b = mk(20, 21, "Design", 2);
+  const ref = { id: "ext-c", group_id: "g", account_id: "a", permalink: "https://tracker.example/ref" };
+  const c = { ...mk(30, 22, "Analysis", 0.5, "analysis"), external_reference: ref };
+  const base = {
+    me: [me],
+    company: [{ wants_timestamp_timers: false }],
+  };
+
+  test("recreates the changed suffix in order, then deletes the old entries", async () => {
+    const bodies: unknown[] = [];
+    const deleted: number[] = [];
+    const queries: QueryParams[] = [];
+    const api = apiStub({
+      ...base,
+      timeEntry: [c],
+      timeEntries: [
+        (params: QueryParams) => {
+          queries.push(params);
+          return Promise.resolve([c, b, a]);
+        },
+      ],
+      createTimeEntry: [
+        (body: unknown) => {
+          bodies.push(body);
+          return Promise.resolve({ ...c, id: 101 });
+        },
+        (body: unknown) => {
+          bodies.push(body);
+          return Promise.resolve({ ...b, id: 102 });
+        },
+      ],
+      deleteEntry: [
+        (id: number) => {
+          deleted.push(id);
+          return Promise.resolve();
+        },
+        (id: number) => {
+          deleted.push(id);
+          return Promise.resolve();
+        },
+      ],
+    });
+    const { deps } = makeDeps(api);
+    const r = await cmdEdit(deps, "30", { before: "20" });
+    expect(queries[0]).toMatchObject({ user_id: 7, from: "2026-09-15", to: "2026-09-15" });
+    expect(bodies).toEqual([
+      {
+        project_id: 10,
+        task_id: 22,
+        spent_date: "2026-09-15",
+        hours: 0.5,
+        notes: "analysis",
+        external_reference: ref,
+      },
+      { project_id: 10, task_id: 21, spent_date: "2026-09-15", hours: 2 },
+    ]);
+    expect(deleted).toEqual([20, 30]);
+    expect(r.text).toBe(
+      "reordered 2026-09-15 (2 entries replaced)\n  101  Acme / Website / Analysis (was 30)\n  102  Acme / Website / Design (was 20)",
+    );
+    const json = r.json as {
+      reordered: boolean;
+      date: string;
+      entries: { id: number }[];
+      mapping: { oldId: number; newId: number }[];
+    };
+    expect(json.reordered).toBe(true);
+    expect(json.date).toBe("2026-09-15");
+    expect(json.entries.map((e) => e.id)).toEqual([10, 101, 102]);
+    expect(json.mapping).toEqual([
+      { oldId: 30, newId: 101 },
+      { oldId: 20, newId: 102 },
+    ]);
+  });
+
+  test("--after recreates from the first moved entry", async () => {
+    const bodies: unknown[] = [];
+    const deleted: number[] = [];
+    const api = apiStub({
+      ...base,
+      timeEntry: [a],
+      timeEntries: [[b, a]],
+      createTimeEntry: [
+        (body: unknown) => {
+          bodies.push(body);
+          return Promise.resolve({ ...b, id: 101 });
+        },
+        (body: unknown) => {
+          bodies.push(body);
+          return Promise.resolve({ ...a, id: 102 });
+        },
+      ],
+      deleteEntry: [
+        (id: number) => {
+          deleted.push(id);
+          return Promise.resolve();
+        },
+        (id: number) => {
+          deleted.push(id);
+          return Promise.resolve();
+        },
+      ],
+    });
+    const { deps } = makeDeps(api);
+    const r = await cmdEdit(deps, "10", { after: "20" });
+    expect(bodies.map((body) => (body as { project_id: number; task_id: number }).task_id)).toEqual([21, 20]);
+    expect(deleted).toEqual([10, 20]);
+    expect(r.text).toContain("  101  Acme / Website / Design (was 20)");
+    expect(r.text).toContain("  102  Acme / Website / Development (was 10)");
+  });
+
+  test("a no-op move writes nothing", async () => {
+    const api = apiStub({ ...base, timeEntry: [a], timeEntries: [[b, a]] });
+    const { deps } = makeDeps(api);
+    const r = await cmdEdit(deps, "10", { before: "20" });
+    expect(r.text).toBe("already in order: Acme / Website / Development (id 10)");
+    const json = r.json as { reordered: boolean; mapping: unknown[]; entries: { id: number }[] };
+    expect(json.reordered).toBe(false);
+    expect(json.mapping).toEqual([]);
+    expect(json.entries.map((e) => e.id)).toEqual([10, 20]);
+  });
+
+  test("rejects conflicting flags, self-placement, and missing anchor", async () => {
+    const { deps } = makeDeps(apiStub({}));
+    await expect(cmdEdit(deps, "10", { before: "20", after: "20" })).rejects.toThrow(/pick one/);
+    const others = [{ hours: "1" }, { notes: "x" }, { date: "2026-09-15" }, { project: "acme" }, { task: "dev" }];
+    for (const other of others) {
+      await expect(cmdEdit(deps, "10", { before: "20", ...other })).rejects.toThrow(/cannot be combined/);
+    }
+    await expect(cmdEdit(deps, "10", { before: "10" })).rejects.toThrow(/relative to itself/);
+    await expect(cmdEdit(deps, "10", { before: "abc" })).rejects.toThrow(/bad entry id/);
+
+    const api = apiStub({ ...base, timeEntry: [a], timeEntries: [[b, a]] });
+    const { deps: deps2 } = makeDeps(api);
+    await expect(cmdEdit(deps2, "10", { before: "99" })).rejects.toThrow(/entry 99 is not on 2026-09-15/);
+
+    const missingTarget = apiStub({ ...base, timeEntry: [a], timeEntries: [[b]] });
+    const { deps: deps3 } = makeDeps(missingTarget);
+    await expect(cmdEdit(deps3, "10", { before: "20" })).rejects.toThrow(/entry 10 is not on 2026-09-15/);
+  });
+
+  test("refuses timestamp-timer accounts", async () => {
+    const api = apiStub({
+      me: [me],
+      company: [{ wants_timestamp_timers: true }],
+      timeEntry: [b],
+      timeEntries: [[a, b]],
+    });
+    const { deps } = makeDeps(api);
+    await expect(cmdEdit(deps, "20", { before: "10" })).rejects.toThrow(/reorder requires duration timers/);
+  });
+
+  test("refuses entries that cannot be deleted", async () => {
+    const cases: [Partial<typeof b>, RegExp][] = [
+      [{ is_running: true }, /entry 20 is running/],
+      [{ is_locked: true }, /entry 20 is locked/],
+      [{ is_billed: true }, /entry 20 is billed/],
+      [{ approval_status: "submitted" }, /entry 20 is approval status submitted/],
+    ];
+    for (const [overrides, pattern] of cases) {
+      const blocked = { ...b, ...overrides };
+      const api = apiStub({ ...base, timeEntry: [blocked], timeEntries: [[a, blocked]] });
+      const { deps } = makeDeps(api);
+      await expect(cmdEdit(deps, "20", { before: "10" })).rejects.toThrow(pattern);
+    }
+  });
+
+  test("keeps a locked entry outside the recreated suffix", async () => {
+    const locked = { ...mk(5, 23, "Support", 1), is_locked: true };
+    const x = mk(10, 20, "Development", 1);
+    const y = mk(20, 21, "Design", 2);
+    const deleted: number[] = [];
+    const api = apiStub({
+      ...base,
+      timeEntry: [y],
+      timeEntries: [[y, x, locked]],
+      createTimeEntry: [() => Promise.resolve({ ...y, id: 101 }), () => Promise.resolve({ ...x, id: 102 })],
+      deleteEntry: [
+        (id: number) => {
+          deleted.push(id);
+          return Promise.resolve();
+        },
+        (id: number) => {
+          deleted.push(id);
+          return Promise.resolve();
+        },
+      ],
+    });
+    const { deps } = makeDeps(api);
+    const r = await cmdEdit(deps, "20", { before: "10" });
+    expect(deleted).toEqual([10, 20]);
+    const json = r.json as { entries: { id: number }[] };
+    expect(json.entries.map((e) => e.id)).toEqual([5, 101, 102]);
+  });
+
+  test("rolls back created copies when a create fails", async () => {
+    const deleted: number[] = [];
+    const api = apiStub({
+      ...base,
+      timeEntry: [b],
+      timeEntries: [[a, b]],
+      createTimeEntry: [() => Promise.resolve({ ...b, id: 101 }), () => Promise.reject(new Error("boom"))],
+      deleteEntry: [
+        (id: number) => {
+          deleted.push(id);
+          return Promise.resolve();
+        },
+      ],
+    });
+    const { deps } = makeDeps(api);
+    await expect(cmdEdit(deps, "20", { before: "10" })).rejects.toThrow(
+      /reorder failed creating replacement for entry 10: boom; originals untouched/,
+    );
+    expect(deleted).toEqual([101]);
+  });
+
+  test("reports rollback leftovers and old-delete failures by id", async () => {
+    const rollbackApi = apiStub({
+      ...base,
+      timeEntry: [b],
+      timeEntries: [[a, b]],
+      createTimeEntry: [() => Promise.resolve({ ...b, id: 101 }), () => Promise.reject(new Error("boom"))],
+      deleteEntry: [() => Promise.reject(new Error("down"))],
+    });
+    const { deps } = makeDeps(rollbackApi);
+    await expect(cmdEdit(deps, "20", { before: "10" })).rejects.toThrow(/rollback could not delete new id\(s\) 101/);
+
+    const attempted: number[] = [];
+    const deleteApi = apiStub({
+      ...base,
+      timeEntry: [b],
+      timeEntries: [[a, b]],
+      createTimeEntry: [() => Promise.resolve({ ...b, id: 101 }), () => Promise.resolve({ ...a, id: 102 })],
+      deleteEntry: [
+        (id: number) => {
+          attempted.push(id);
+          return Promise.reject(new Error("no"));
+        },
+        (id: number) => {
+          attempted.push(id);
+          return Promise.resolve();
+        },
+      ],
+    });
+    const { deps: deps2 } = makeDeps(deleteApi);
+    await expect(cmdEdit(deps2, "20", { before: "10" })).rejects.toThrow(
+      /reorder created new id\(s\) 101, 102, but could not delete old id\(s\) 10/,
+    );
+    expect(attempted).toEqual([10, 20]);
   });
 });
 

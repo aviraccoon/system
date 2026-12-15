@@ -459,13 +459,138 @@ async function resolveEditTarget(
   fail(`task "${entry.task.name}" is not on ${ref.name} and no --task given. Tasks:\n${formatCandidates(tasks)}`);
 }
 
+function reorderBlocker(entry: TimeEntry): string | null {
+  if (entry.is_running) return "running";
+  if (entry.is_locked) return "locked";
+  if (entry.is_billed) return "billed";
+  if (entry.approval_status !== "unsubmitted") return `approval status ${entry.approval_status}`;
+  return null;
+}
+
+/**
+ * Reorder server-side by recreating the affected suffix of the day in the new
+ * order, then deleting the old entries. New entries are created first so a
+ * failure never leaves fewer entries than before.
+ */
+async function reorderEntry(
+  deps: Deps,
+  entryId: number,
+  anchorId: number,
+  position: "before" | "after",
+): Promise<CmdResult> {
+  if (entryId === anchorId) fail(`cannot place entry ${entryId} relative to itself`);
+  const target = await deps.getApi().timeEntry(entryId);
+  const me = await ensureMe(deps);
+  const entries = await deps.getApi().timeEntries({ user_id: me.id, from: target.spent_date, to: target.spent_date });
+  const current = [...entries].sort((a, b) => a.id - b.id);
+  const targetEntry = current.find((e) => e.id === entryId);
+  if (!targetEntry) fail(`entry ${entryId} is not on ${target.spent_date}`);
+  const anchorEntry = current.find((e) => e.id === anchorId);
+  if (!anchorEntry) fail(`entry ${anchorId} is not on ${target.spent_date}`);
+  const others = current.filter((e) => e.id !== entryId);
+  const anchorIndex = others.findIndex((e) => e.id === anchorEntry.id);
+  const insertAt = anchorIndex + (position === "after" ? 1 : 0);
+  const desired = [...others.slice(0, insertAt), targetEntry, ...others.slice(insertAt)];
+  const firstDiff = desired.findIndex((e, i) => e.id !== current[i]?.id);
+  if (firstDiff === -1) {
+    return {
+      text: `already in order: ${entryLabel(target)} (id ${target.id})`,
+      json: { reordered: false, date: target.spent_date, entries: current, mapping: [] },
+    };
+  }
+  const timestampTimers = await ensureTimerMode(deps);
+  if (timestampTimers) fail("reorder requires duration timers");
+  const suffixOld = current.slice(firstDiff);
+  const suffixDesired = desired.slice(firstDiff);
+  for (const entry of suffixDesired) {
+    const blocker = reorderBlocker(entry);
+    if (blocker !== null) fail(`cannot reorder: entry ${entry.id} is ${blocker}`);
+  }
+  const api = deps.getApi();
+  const created: { old: TimeEntry; entry: TimeEntry }[] = [];
+  let creatingId = 0;
+  try {
+    for (const old of suffixDesired) {
+      creatingId = old.id;
+      const body: Record<string, unknown> = {
+        project_id: old.project.id,
+        task_id: old.task.id,
+        spent_date: old.spent_date,
+        hours: old.hours,
+      };
+      if (old.notes) body.notes = old.notes;
+      if (old.external_reference) body.external_reference = old.external_reference;
+      const entry = await api.createTimeEntry(body);
+      created.push({ old, entry });
+    }
+  } catch (error) {
+    const leftovers: number[] = [];
+    for (const { entry } of created) {
+      try {
+        await api.deleteEntry(entry.id);
+      } catch {
+        leftovers.push(entry.id);
+      }
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    const extra = leftovers.length > 0 ? `; rollback could not delete new id(s) ${leftovers.join(", ")}` : "";
+    fail(`reorder failed creating replacement for entry ${creatingId}: ${message}; originals untouched${extra}`);
+  }
+  const failedDeletes: number[] = [];
+  for (const old of suffixOld) {
+    try {
+      await api.deleteEntry(old.id);
+    } catch {
+      failedDeletes.push(old.id);
+    }
+  }
+  if (failedDeletes.length > 0) {
+    const newIds = created.map(({ entry }) => entry.id).join(", ");
+    fail(`reorder created new id(s) ${newIds}, but could not delete old id(s) ${failedDeletes.join(", ")}`);
+  }
+  const finalEntries = [...current.slice(0, firstDiff), ...created.map(({ entry }) => entry)];
+  const mapping = created.map(({ old, entry }) => ({ oldId: old.id, newId: entry.id }));
+  const lines = [
+    `reordered ${target.spent_date} (${created.length} entries replaced)`,
+    ...created.map(({ old, entry }) => `  ${entry.id}  ${entryLabel(entry)} (was ${old.id})`),
+  ];
+  return {
+    text: lines.join("\n"),
+    json: { reordered: true, date: target.spent_date, entries: finalEntries, mapping },
+  };
+}
+
 export async function cmdEdit(
   deps: Deps,
   entryId: string,
-  opts: { hours?: string; notes?: string; date?: string; project?: string; task?: string },
+  opts: {
+    hours?: string;
+    notes?: string;
+    date?: string;
+    project?: string;
+    task?: string;
+    before?: string;
+    after?: string;
+  },
 ): Promise<CmdResult> {
   const id = Number(entryId);
   if (!Number.isInteger(id) || id <= 0) fail(`bad entry id "${entryId}"`);
+  if (opts.before !== undefined || opts.after !== undefined) {
+    if (opts.before !== undefined && opts.after !== undefined) fail("pick one: --before or --after");
+    if (
+      opts.hours !== undefined ||
+      opts.notes !== undefined ||
+      opts.date !== undefined ||
+      opts.project !== undefined ||
+      opts.task !== undefined
+    ) {
+      fail("ordering cannot be combined with other edits");
+    }
+    const anchorInput = opts.before ?? opts.after ?? "";
+    const anchorId = Number(anchorInput);
+    if (!Number.isInteger(anchorId) || anchorId <= 0) fail(`bad entry id "${anchorInput}"`);
+    return reorderEntry(deps, id, anchorId, opts.before !== undefined ? "before" : "after");
+  }
   const body: Record<string, unknown> = {};
   if (opts.hours !== undefined) {
     const h = parseHours(opts.hours);
@@ -480,7 +605,8 @@ export async function cmdEdit(
     if (opts.project !== undefined) body.project_id = target.projectId;
     body.task_id = target.taskId;
   }
-  if (Object.keys(body).length === 0) fail("nothing to edit (use --hours, --note, --date, --project, or --task)");
+  if (Object.keys(body).length === 0)
+    fail("nothing to edit (use --hours, --note, --date, --project, --task, --before, or --after)");
   const entry = await deps.getApi().request<TimeEntry>("PATCH", `/time_entries/${id}`, body);
   const verb = body.project_id !== undefined || body.task_id !== undefined ? "moved" : "edited";
   const lines = withNotes(

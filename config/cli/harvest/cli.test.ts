@@ -57,6 +57,12 @@ describe("parseCli", () => {
     expect(parseCli(["start", "acme"]).offset).toBeUndefined();
   });
 
+  test("edit accepts --before and --after", () => {
+    expect(parseCli(["edit", "10", "--before", "20"]).before).toBe("20");
+    expect(parseCli(["edit", "10", "--after", "20"]).after).toBe("20");
+    expect(() => parseCli(["log", "1", "x", "--before", "2"])).toThrow(/Unknown option/);
+  });
+
   test("audit range flags parse and validate", () => {
     expect(parseCli(["audit", "--days", "7"]).days).toBe("7");
     const r = parseCli(["audit", "--from", "2026-08-01", "--to", "2026-08-15"]);
@@ -142,6 +148,12 @@ describe("helpText", () => {
     const text = helpText(parseCli(["day", "--help"]));
     expect(text).toContain("usage: harvest day <yyyy-mm-dd> [--conceal] [--group-by DIM]");
     expect(text).toContain("--group-by <dim>");
+  });
+
+  test("edit help lists the reorder flags", () => {
+    const text = helpText(parseCli(["edit", "--help"]));
+    expect(text).toContain("--before <entry-id>");
+    expect(text).toContain("--after <entry-id>");
   });
 
   test("bare --help lists every command and points at per-command help", () => {

@@ -7,7 +7,7 @@ Time tracking: the `harvest` CLI.
 - `harvest stop` — stopping the timer auto-creates an entry carrying the start note; never `harvest log` on top of a stopped timer — when the user asks, `harvest edit <id>` that entry with the sized hours, final note and links
 - `harvest resume [<id>]` — continue a stopped entry after a pause instead of starting a second one; it stops any running timer first, keeps the project, task and note and adds to its hours. No id means today's stopped entry touched most recently; an id from an earlier day books the new time to that date.
 - `harvest log <hours> <alias> [-n note] [--date YYYY-MM-DD]` — hours: `1.5` | `1:30` | `90m`
-- `harvest edit <id> [--hours H] [-n note] [--date D] [--project P] [--task T]` — fix hours, note, date, or move to another project/task
+- `harvest edit <id> [--hours H] [-n note] [--date D] [--project P] [--task T] [--before ID | --after ID]` — fix hours, note, date, move to another project/task, or reorder same-day entries
 - `harvest delete <id> [--force]` — confirms on a TTY, `--force` skips
 - `harvest audit [YYYY-MM]` — month scan: missing/URL-less notes, whole-hour durations
 - `harvest projects` · `harvest tasks <project>` · `harvest alias list`

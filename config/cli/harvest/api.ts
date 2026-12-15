@@ -35,6 +35,7 @@ export interface TimeEntry {
   billable: boolean;
   billable_rate: number | null;
   cost_rate: number | null;
+  external_reference: Record<string, unknown> | null;
   updated_at: string;
   project: { id: number; name: string };
   task: { id: number; name: string };

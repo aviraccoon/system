@@ -34,6 +34,7 @@ export function timeEntry(overrides: Partial<TimeEntry>): TimeEntry {
     billable: false,
     billable_rate: null,
     cost_rate: null,
+    external_reference: null,
     updated_at: "2026-09-15T08:00:00Z",
     project: { id: 10, name: "Website" },
     task: { id: 20, name: "Development" },

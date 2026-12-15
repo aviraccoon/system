@@ -84,6 +84,20 @@ const FLAGS: FlagSpec[] = [
     help: "with edit: task on the target (or current) project",
   },
   {
+    key: "before",
+    type: "string",
+    synopsis: "[--before ID]",
+    usage: "--before <entry-id>",
+    help: "reorder before another entry on the same day",
+  },
+  {
+    key: "after",
+    type: "string",
+    synopsis: "[--after ID]",
+    usage: "--after <entry-id>",
+    help: "reorder after another entry on the same day",
+  },
+  {
     key: "offset",
     type: "string",
     synopsis: "[--offset DUR]",
@@ -185,9 +199,9 @@ const COMMANDS: CommandSpec<Deps, CmdResult, Cli>[] = [
   },
   {
     name: "edit",
-    args: "edit <entry-id>",
+    args: "edit <id>",
     summary: "edit an entry; --project/--task move it",
-    flags: ["note", "date", "hours", "project", "task"],
+    flags: ["note", "date", "hours", "project", "task", "before", "after"],
     handler: {
       min: 1,
       max: 1,
@@ -198,6 +212,8 @@ const COMMANDS: CommandSpec<Deps, CmdResult, Cli>[] = [
           date: cli.date,
           project: cli.project,
           task: cli.task,
+          before: cli.before,
+          after: cli.after,
         }),
     },
   },
@@ -323,6 +339,8 @@ interface Cli {
   project?: string;
   task?: string;
   offset?: string;
+  before?: string;
+  after?: string;
   remove: boolean;
   force: boolean;
   groupBy?: "project" | "task" | "note";
@@ -356,6 +374,8 @@ function toCli(parsed: ParsedCli): Cli {
     hours: stringValue(values.hours),
     project: stringValue(values.project),
     task: stringValue(values.task),
+    before: stringValue(values.before),
+    after: stringValue(values.after),
     offset: stringValue(values.offset),
     remove: values.remove === true,
     force: values.force === true,

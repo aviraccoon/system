@@ -31,7 +31,7 @@ Override `vault`, `item`, or the field names if your 1Password item differs. `ho
 | `harvest stop` | stop the running timer |
 | `harvest resume [<id>]` | continue a stopped entry (default: today's stopped entry touched most recently); stops any running timer |
 | `harvest log 1:30 acme dev --date 2026-09-14` | log past time; hours: `1.5`, `1:30`, `90m` |
-| `harvest edit <id> [--hours H] [-n text] [--date D] [--project P] [--task T]` | edit an entry; `--project`/`--task` move it |
+| `harvest edit <id> [--hours H] [-n text] [--date D] [--project P] [--task T] [--before ID \| --after ID]` | edit an entry; `--project`/`--task` move it; `--before`/`--after` reorder same-day entries |
 | `harvest delete <id> [--force]` | delete; prints the note to re-paste; prompts on a TTY, agents use `--force` |
 | `harvest today` | today's entries and total |
 | `harvest day <yyyy-mm-dd>` | one day's entries and total |
@@ -48,6 +48,7 @@ Override `vault`, `item`, or the field names if your 1Password item differs. `ho
 Project and task matches are fuzzy (name, code, or client; a number is an id), and ambiguous or missing matches print candidates with ids. The `client / project` form `harvest projects` prints is accepted as-is. Entry lists lead each line with the entry id, so `edit`/`delete` take it directly. An alias without a task leaves the task to each `start`/`log`; a project with only one task needs no task argument.
 
 - `edit --project P [--task T]` moves an entry. The project resolves by alias, id, or name (an alias's stored task is not used); without `--task`, the entry's task carries over when the target project has it, or the target has only one task — otherwise the command fails with the target's task list.
+- `edit <id> --before <other>` / `--after <other>` reorders same-day entries on the server by recreating the affected suffix in the new order and deleting the old entries; the output maps old ids to new ids. Only the recreated entries must be stopped, unlocked, unbilled, and unsubmitted. Requires duration timers and cannot be combined with other edit flags. Recreated entries take the project/task billing defaults.
 - `audit` flags missing notes, notes without a link, zero/whole-hour durations, and duplicate entries; running entries skip the duration checks. A flagged locked entry needs its timesheet reopened first. It only reports — fix with `harvest edit <id>`.
 - `--group-by project|task|note` regroups today/day/week/month into one list with hours and money per group; tasks show as `project / task`, and notes group by their first line so the same item merges across days.
 
