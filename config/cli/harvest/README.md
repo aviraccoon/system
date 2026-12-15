@@ -32,7 +32,7 @@ Override `vault`, `item`, or the field names if your 1Password item differs. `ho
 | `harvest resume [<id>]` | continue a stopped entry (default: today's stopped entry touched most recently); stops any running timer |
 | `harvest log 1:30 acme dev --date 2026-09-14` | log past time; hours: `1.5`, `1:30`, `90m` |
 | `harvest edit <id> [--hours H] [-n text] [--date D] [--project P] [--task T]` | edit an entry; `--project`/`--task` move it |
-| `harvest delete <id> [--force]` | delete; prompts on a TTY, agents use `--force` |
+| `harvest delete <id> [--force]` | delete; prints the note to re-paste; prompts on a TTY, agents use `--force` |
 | `harvest today` | today's entries and total |
 | `harvest day <yyyy-mm-dd>` | one day's entries and total |
 | `harvest week` | ISO week, per-day and per-project totals |

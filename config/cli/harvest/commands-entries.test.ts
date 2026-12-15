@@ -278,14 +278,29 @@ describe("cmdDelete", () => {
     expect(r.text).toBe("cancelled");
   });
 
-  test("confirm accepted deletes with multiline summary", async () => {
+  test("confirm accepted deletes and prints a multiline note unindented", async () => {
     const api = apiStub({ timeEntry: [entry], deleteEntry: [null] });
     const { deps } = makeDeps(api);
     const r = await cmdDelete(deps, "42", { confirm: async () => true });
-    expect(r.text).toContain("deleted Acme / Website / Development (2026-09-15, 0:00, id 42) — summary line");
-    expect(r.text).toContain("https://tracker.example/t/42");
+    expect(r.text).toBe(
+      "deleted Acme / Website / Development (2026-09-15, 0:00, id 42)\nnote:\nsummary line\nhttps://tracker.example/t/42",
+    );
     const json = r.json as { deleted: boolean };
     expect(json.deleted).toBe(true);
+  });
+
+  test("single-line note prints on the note line; a missing note prints no note line", async () => {
+    const single = timeEntry({ id: 43, notes: "fix login" });
+    const api = apiStub({ timeEntry: [single], deleteEntry: [null] });
+    const { deps } = makeDeps(api);
+    const r = await cmdDelete(deps, "43", { force: true });
+    expect(r.text).toBe("deleted Acme / Website / Development (2026-09-15, 0:00, id 43)\nnote: fix login");
+
+    const plain = timeEntry({ id: 44, notes: null });
+    const api2 = apiStub({ timeEntry: [plain], deleteEntry: [null] });
+    const { deps: deps2 } = makeDeps(api2);
+    const r2 = await cmdDelete(deps2, "44", { force: true });
+    expect(r2.text).toBe("deleted Acme / Website / Development (2026-09-15, 0:00, id 44)");
   });
 
   test("force skips confirm", async () => {

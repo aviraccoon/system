@@ -503,15 +503,19 @@ export async function cmdDelete(
   const id = Number(entryId);
   if (!Number.isInteger(id) || id <= 0) fail(`bad entry id "${entryId}"`);
   const entry = await deps.getApi().timeEntry(id);
-  const summary = `${entryLabel(entry)} (${entry.spent_date}, ${formatHours(entry.hours)}, id ${entry.id})`;
-  const summaryLines = withNotes(summary, entry.notes, "");
+  const summary = `deleted ${entryLabel(entry)} (${entry.spent_date}, ${formatHours(entry.hours)}, id ${entry.id})`;
   if (!opts.force) {
     if (!opts.confirm) fail("refusing to delete without --force (non-interactive shell)");
     if (!(await opts.confirm())) return { text: "cancelled", json: { deleted: false, entry } };
   }
   await deps.getApi().deleteEntry(id);
+  const noteLines = !entry.notes
+    ? []
+    : entry.notes.includes("\n")
+      ? ["note:", ...entry.notes.split("\n")]
+      : [`note: ${entry.notes}`];
   return {
-    text: summaryLines.map((l, i) => (i === 0 ? `deleted ${l}` : l)).join("\n"),
+    text: [summary, ...noteLines].join("\n"),
     json: { deleted: true, entry },
   };
 }
