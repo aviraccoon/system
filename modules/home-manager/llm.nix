@@ -7,7 +7,7 @@
   ...
 }:
 let
-  isDarwin = pkgs.stdenvNoCC.isDarwin;
+  isDarwin = pkgs.stdenvNoCC.hostPlatform.isDarwin;
 
   # Shared LLM constants (used by Claude Code, OpenCode, pi)
   shared = import ./llm-shared.nix { inherit config android-skills; };

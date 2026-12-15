@@ -113,15 +113,15 @@ stdenvNoCC.mkDerivation rec {
 
   src = fetchurl {
     url = "https://example.com/mycli-${version}-${
-      if stdenvNoCC.isDarwin then "darwin-arm64" else "linux-amd64"
+      if stdenvNoCC.hostPlatform.isDarwin then "darwin-arm64" else "linux-amd64"
     }.tar.gz";
-    sha256 = if stdenvNoCC.isDarwin
+    sha256 = if stdenvNoCC.hostPlatform.isDarwin
       then "0darwin-hash..."
       else "0linux-hash...";
   };
 
   # For Linux binaries that need library patching
-  nativeBuildInputs = lib.optionals stdenvNoCC.isLinux [ autoPatchelfHook ];
+  nativeBuildInputs = lib.optionals stdenvNoCC.hostPlatform.isLinux [ autoPatchelfHook ];
 
   installPhase = ''
     runHook preInstall
@@ -173,7 +173,7 @@ In `modules/home-manager/default.nix`:
 
 ```nix
 let
-  isDarwin = pkgs.stdenvNoCC.isDarwin;
+  isDarwin = pkgs.stdenvNoCC.hostPlatform.isDarwin;
 
   # Custom packages (conditional on platform if needed)
   myapp = if isDarwin then pkgs.callPackage ../../packages/myapp.nix { } else null;

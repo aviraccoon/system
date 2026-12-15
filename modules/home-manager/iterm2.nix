@@ -16,7 +16,7 @@
   ...
 }:
 let
-  isDarwin = pkgs.stdenvNoCC.isDarwin;
+  isDarwin = pkgs.stdenvNoCC.hostPlatform.isDarwin;
   cfgDir = "${config.xdg.configHome}/iterm2";
   managedPlist = ../../config/iterm2/com.googlecode.iterm2.plist;
 in

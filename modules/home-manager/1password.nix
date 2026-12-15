@@ -23,7 +23,7 @@ in
     LC_CTYPE = "en_US.UTF-8";
   };
 
-  home.file.sock = lib.mkIf pkgs.stdenvNoCC.isDarwin {
+  home.file.sock = lib.mkIf pkgs.stdenvNoCC.hostPlatform.isDarwin {
     source = config.lib.file.mkOutOfStoreSymlink darwinSockPath;
     target = ".1password/agent.sock";
   };
@@ -32,7 +32,7 @@ in
     chmod 700 "$HOME/.ssh/cm"
   '';
   programs.bash = {
-    initExtra = lib.mkIf pkgs.stdenvNoCC.isDarwin ''
+    initExtra = lib.mkIf pkgs.stdenvNoCC.hostPlatform.isDarwin ''
       if command -v op >/dev/null; then
         source <(op completion bash)
       fi
@@ -40,13 +40,13 @@ in
     shellAliases = aliases;
   };
   programs.fish = {
-    interactiveShellInit = lib.mkIf pkgs.stdenvNoCC.isDarwin ''
+    interactiveShellInit = lib.mkIf pkgs.stdenvNoCC.hostPlatform.isDarwin ''
       op completion fish | source
     '';
     shellAliases = aliases;
   };
   programs.zsh = {
-    initContent = lib.mkIf pkgs.stdenvNoCC.isDarwin ''
+    initContent = lib.mkIf pkgs.stdenvNoCC.hostPlatform.isDarwin ''
       if command -v op >/dev/null; then
         eval "$(op completion zsh)"; compdef _op op
       fi
@@ -57,7 +57,7 @@ in
     enable = true;
     enableDefaultConfig = false;
     includes =
-      lib.optionals pkgs.stdenvNoCC.isDarwin [
+      lib.optionals pkgs.stdenvNoCC.hostPlatform.isDarwin [
         # Added by OrbStack: 'orb' SSH host for Linux machines
         # This only works if it's at the top of ssh_config (before any Host blocks).
         "~/.orbstack/ssh/config"

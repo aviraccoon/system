@@ -11,7 +11,7 @@ let
   # (Homebrew can kill the current terminal during switch)
   nixCommand =
     cmd:
-    if pkgs.stdenvNoCC.isDarwin then
+    if pkgs.stdenvNoCC.hostPlatform.isDarwin then
       ''
         if [[ $TERM_PROGRAM == 'Apple_Terminal' ]]; then
           (cd ${systemFlakeDir} && mise ${cmd})
@@ -27,7 +27,7 @@ let
 
   # Shell function to check nixpkgs (stable + unstable) and homebrew versions
   # Usage: nixpkgs-check-version <package> [package2] ...
-  nixpkgsCheckVersion = lib.optionalString pkgs.stdenvNoCC.isDarwin ''
+  nixpkgsCheckVersion = lib.optionalString pkgs.stdenvNoCC.hostPlatform.isDarwin ''
     nixpkgs-check-version() {
       for pkg in "$@"; do
         echo "$pkg:"
@@ -143,14 +143,14 @@ in
       source ~/.shared-shell-profile.sh
 
       # iTerm2 shell integration (imgcat, it2api, etc.)
-      ${lib.optionalString pkgs.stdenvNoCC.isDarwin ''
+      ${lib.optionalString pkgs.stdenvNoCC.hostPlatform.isDarwin ''
         source ~/.iterm2_shell_integration.zsh
       ''}
 
       # mise activation (Homebrew path for faster updates)
       eval "$(/opt/homebrew/bin/mise activate zsh)"
 
-      ${lib.optionalString pkgs.stdenvNoCC.isDarwin ''
+      ${lib.optionalString pkgs.stdenvNoCC.hostPlatform.isDarwin ''
         # OrbStack CLI and completions
         source ~/.orbstack/shell/init.zsh 2>/dev/null || :
       ''}

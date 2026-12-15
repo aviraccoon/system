@@ -7,7 +7,7 @@
   ...
 }:
 let
-  isDarwin = pkgs.stdenvNoCC.isDarwin;
+  isDarwin = pkgs.stdenvNoCC.hostPlatform.isDarwin;
 
   # Custom macOS packages not in nixpkgs (only evaluated on Darwin)
   applaymidi = if isDarwin then pkgs.callPackage ../../packages/applaymidi.nix { } else null;
@@ -340,7 +340,7 @@ in
   home.sessionVariables = {
     EDITOR = "nvim";
   }
-  // lib.optionalAttrs pkgs.stdenvNoCC.isDarwin {
+  // lib.optionalAttrs isDarwin {
     # Obsidian vault path (iCloud)
     VAULT_PATH = "${config.home.homeDirectory}/Library/Mobile Documents/iCloud~md~obsidian/Documents/raccoon-life";
   };
