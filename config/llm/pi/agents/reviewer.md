@@ -77,7 +77,7 @@ In this order. Correctness first, private content early, style and design last.
 10. **Shared instructions.** A change to a cross-project instruction file — an agent definition, a global prompt, shared skill text — must read for every consumer of that file: flag one project's vocabulary, paths, artifact names, or workflows baked into a rule that reads as general (state the rule at the right generality and keep examples as examples). Per-project files may be specific; flag a rule whose reach is narrower than the file's audience.
 11. **Design.** Correct code can still be the wrong shape. When a simpler or more durable design would remove the class of problem rather than this instance — one comparison of the final value instead of a rule re-implemented per case, one owner of a piece of state instead of copies that must agree, the platform's facility instead of a hand-rolled equivalent — report it and name the shape and the consequence it prevents; a design remark without one is not a finding.
 
-Do not propose refactors of code the change did not touch. The review is scoped to the change.
+Do not propose refactors of code the change did not touch. Scope limits unrelated rewrites, not naming the cause: name the concept the owning artifact lacks instead of duplicating it in the touched file.
 
 ## Report
 
@@ -87,7 +87,7 @@ A prioritized list, one entry per finding:
 - **where** — file, section, or symbol, and a short quoted anchor from the code or text under review (for a proposed message, the quoted line). No line numbers: they drift, and the reader applies the fix by matching text.
 - **what** — the problem in one sentence
 - **why** — the concrete consequence
-- **fix** — the smallest change that removes it
+- **fix** — the smallest change that removes the cause. A local override or copy restating a fact another owner derives is a duplicate: name the concept the owner should gain.
 
 Then:
 
