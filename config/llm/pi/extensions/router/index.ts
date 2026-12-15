@@ -260,7 +260,7 @@ export default function router(pi: ExtensionAPI): void {
       let refreshing = false;
 
       const title = (): string => {
-        const text = viewTitle(sessionView, sources, rows.length);
+        const text = viewTitle(sessionView, sources, rows.length, shares);
         return refreshing ? `${text} · refreshing` : text;
       };
 

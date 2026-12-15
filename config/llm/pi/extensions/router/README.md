@@ -17,16 +17,22 @@ current view.
 A row is one selectable route:
 
 ```
-source-a    acme                  DE   fp8              $0.200/$0.600/$0.005              -     600ms   45 t/s 1d    131k   acme/model-alpha
-source-b    Acme Host             NL   fp8    priority  $0.112/$0.336/$0.003              sub?  607ms   113 t/s 30m  1.0M   acme/model-alpha~priority zdr
-source-a    pool (3)              EU   ?                $0.180/$0.720/     -              sub?  -       -            128k   model-alpha
+source-a   acme                 DE  fp8    $0.200/$0.600/$0.005 $0.084  -    600ms  45 t/s 1d   131k  acme/model-alpha
+source-b   Acme Host            NL  fp8   priority $0.112/$0.336/$0.003 $0.047  sub? 607ms  113 t/s 30m 1.0M  acme/model-alpha~priority zdr
+source-a   pool (3)             EU  ?      $0.180/$0.720/     - $0.207  sub? -      -           128k  model-alpha
 ```
 
 The columns are source, host, host country, quantization, tier, input,
-output and cache-read price per million, any campaign, onward access, median
-time to first token, median throughput with its measurement window, context
-window, and the id to call. `-` means no cache tier or an unreported value; a
-route without a cache tier bills cached tokens at its input rate.
+output and cache-read price per million, blended price per million, any
+campaign, onward access, median time to first token, median throughput with
+its measurement window, context window, and the id to call. `-` means no cache
+tier or an unreported value; a route without a cache tier bills cached tokens
+at its input rate. Tier and campaign appear only when set.
+
+The blended price is the cost of a million tokens at this machine's 30-day
+session mix, the same mix used for ordering; the title shows it (the example
+rows use `mix 25.0% in, 5.0% out, 70.0% cache`), and `-` means no session
+workload was found.
 
 The onward cell answers whether anything besides the named host can read the
 prompt: `-` recorded none, `sub?` never recorded, `sub!` a subprocessor or third

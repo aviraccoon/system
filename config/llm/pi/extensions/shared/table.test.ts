@@ -22,10 +22,10 @@ describe("formatRow", () => {
   });
 
   test("a widthless column is left as it is", () => {
-    expect(formatRow(["a", "a-long-id"], [{ width: 3 }, {}])).toBe("a    a-long-id");
+    expect(formatRow(["a", "a-long-id"], [{ width: 3 }, {}])).toBe("a   a-long-id");
   });
 
   test("a cell with no column entry is left as it is", () => {
-    expect(formatRow(["a", "free"], [{ width: 3 }])).toBe("a    free");
+    expect(formatRow(["a", "free"], [{ width: 3 }])).toBe("a   free");
   });
 });

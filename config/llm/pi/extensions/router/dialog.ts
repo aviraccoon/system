@@ -115,28 +115,36 @@ export function buildRows(routes: Route[], view: View, sources: readonly RouteSo
   if (view.sort === "score") {
     return rankRoutes(filtered, undefined, shares).map((row) => ({
       route: row.route,
-      label: `${row.score.toFixed(2)}  ${formatRoute(row.route)}`,
+      label: `${row.score.toFixed(2)}  ${formatRoute(row.route, shares)}`,
     }));
   }
   if (view.sort === "speed") {
     const ordered = [...filtered].sort(
       (a, b) => upRank(a) - upRank(b) || (b.tokensPerSecond ?? -1) - (a.tokensPerSecond ?? -1) || compareRoutes(a, b),
     );
-    return ordered.map((route) => ({ route, label: `      ${formatRoute(route)}` }));
+    return ordered.map((route) => ({ route, label: `      ${formatRoute(route, shares)}` }));
   }
   const ordered = [...filtered].sort((a, b) => {
     const pa = shares ? costForMix(a, shares) : a.outputPerM;
     const pb = shares ? costForMix(b, shares) : b.outputPerM;
     return upRank(a) - upRank(b) || pa - pb || compareRoutes(a, b);
   });
-  return ordered.map((route) => ({ route, label: `      ${formatRoute(route)}` }));
+  return ordered.map((route) => ({ route, label: `      ${formatRoute(route, shares)}` }));
 }
 
-/** The title line: what the list is, and what the toggles are set to. */
-export function viewTitle(view: View, sources: readonly RouteSource[], count: number): string {
+/** The session mix as the title reads it, matching the rate columns' order. */
+export function mixLabel(shares?: MixShares): string {
+  if (!shares) return "-";
+  const pct = (share: number): string => `${(share * 100).toFixed(1)}%`;
+  return `${pct(shares.uncached)} in, ${pct(shares.output)} out, ${pct(shares.cached)} cache`;
+}
+
+/** The title line: what the list is, what the toggles are set to and the mix
+ * the blended column prices at. */
+export function viewTitle(view: View, sources: readonly RouteSource[], count: number, shares?: MixShares): string {
   const routes = `${count} route${count === 1 ? "" : "s"}`;
   const filter = view.filter === "" ? "" : ` · filter "${view.filter}"`;
-  return `${routes}${filter} · sort ${sortLabel(view.sort)} · ${scopeLabel(view.scope, sources)} · ${view.allTiers ? "all tiers" : "standard tier"}`;
+  return `${routes} · mix ${mixLabel(shares)}${filter} · sort ${sortLabel(view.sort)} · ${scopeLabel(view.scope, sources)} · ${view.allTiers ? "all tiers" : "standard tier"}`;
 }
 
 /** The view a keystroke leaves behind. Movement, Enter and Refresh leave it as it was. */

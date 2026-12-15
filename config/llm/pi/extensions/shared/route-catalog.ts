@@ -171,15 +171,16 @@ function monthDay(iso: string): string {
 
 /** One row, one line. `-` in the cache column means the route lists no cache
  * tier, which is not a free tier; a zero rate prints as `$0.000` because it is a
- * real price. The onward column distinguishes a recorded no-subprocessor answer
- * (`-`) from one that was never recorded (`sub?`) and one that may read content
- * (`sub!`); a campaign carries its list rates and end date so the discount can
- * be judged. The id column is free-width and a campaign wider than its column
- * pushes the row rather than losing its end date; the rate cell is 20 characters
- * by construction (three one-digit rates and two slashes) and a two- or
- * three-digit rate pushes the row rather than being cut. Every other column pads,
- * so an absent value cannot shift the row. */
-export function formatRoute(route: Route): string {
+ * real price. The blend cell is the cost of a million tokens at the session
+ * mix, or `-` when no workload is known. The onward column distinguishes a
+ * recorded no-subprocessor answer (`-`) from one that was never recorded
+ * (`sub?`) and one that may read content (`sub!`); a campaign carries its list
+ * rates and end date so the discount can be judged. Tier and campaign are
+ * free-width, so an empty one costs no padding; the id column is free-width
+ * too. The rate cell is 20 characters by construction (three one-digit rates
+ * and two slashes) and a two- or three-digit rate pushes the row rather than
+ * being cut. Every other column pads, so an absent value cannot shift the row. */
+export function formatRoute(route: Route, shares?: MixShares): string {
   const cache = priceCell(route.cacheReadPerM);
   const campaign =
     route.discountPercent === undefined
@@ -207,6 +208,7 @@ export function formatRoute(route: Route): string {
       route.quant ?? "?",
       route.tier ?? "",
       `${priceCell(route.inputPerM)}/${priceCell(route.outputPerM)}/${cache}`,
+      priceCell(shares ? costForMix(route, shares) : undefined),
       campaign,
       onward,
       formatTtft(route.ttftMs),
@@ -223,9 +225,10 @@ const COLUMNS: readonly Column[] = [
   { width: 20 },
   { width: 3 },
   { width: 5, truncate: true },
-  { width: 8 },
   {},
-  { width: 10 },
+  {},
+  { width: 6 },
+  {},
   { width: 4 },
   { width: 6 },
   { width: 11 },

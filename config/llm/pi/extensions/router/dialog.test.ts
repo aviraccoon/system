@@ -4,6 +4,7 @@ import {
   buildRows,
   CLEAR_PIN_LABEL,
   DEFAULT_VIEW,
+  mixLabel,
   nextScope,
   nextSort,
   pickerIndex,
@@ -93,6 +94,16 @@ describe("buildRows", () => {
   test("the score order shows the score on each row", () => {
     const rows = buildRows([route()], DEFAULT_VIEW, sources, shares);
     expect(rows[0].label).toMatch(/^\d\.\d\d {2}/);
+  });
+
+  test("rows price the blended cell at the given mix", () => {
+    for (const sort of ["score", "price", "speed"] as const) {
+      const view = { ...DEFAULT_VIEW, sort };
+      const withMix = buildRows([route()], view, sources, shares);
+      expect(withMix[0].label).toContain("$0.054");
+      const withoutMix = buildRows([route()], view, sources, undefined);
+      expect(withoutMix[0].label).toContain("$0.005      -");
+    }
   });
 
   test("the filter also matches an endpoint tag", () => {
@@ -189,6 +200,14 @@ describe("viewTitle", () => {
 
   test("one route is singular", () => {
     expect(viewTitle({ ...DEFAULT_VIEW, filter: "x" }, sources, 1)).toContain("1 route ·");
+  });
+
+  test("the title shows the session mix, or a dash without one", () => {
+    expect(viewTitle(DEFAULT_VIEW, sources, 3, shares)).toContain("mix 10.0% in, 5.0% out, 85.0% cache");
+    expect(viewTitle(DEFAULT_VIEW, sources, 3)).toContain("mix -");
+    expect(mixLabel(undefined)).toBe("-");
+    const filtered = viewTitle({ ...DEFAULT_VIEW, filter: "x" }, sources, 3, shares);
+    expect(filtered.indexOf("mix ")).toBeLessThan(filtered.indexOf('filter "x"'));
   });
 });
 

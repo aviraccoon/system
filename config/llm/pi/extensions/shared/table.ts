@@ -16,7 +16,7 @@ export interface Column {
   truncate?: boolean;
 }
 
-const GAP = "  ";
+const GAP = " ";
 
 export function formatRow(cells: readonly string[], columns: readonly Column[]): string {
   const parts = cells.map((cell, index) => {

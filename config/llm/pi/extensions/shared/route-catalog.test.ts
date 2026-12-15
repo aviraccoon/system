@@ -230,6 +230,21 @@ describe("formatRoute", () => {
     expect(formatRoute(route({ discountPercent: 50, listInputPerM: 0.4 }))).not.toContain("list");
   });
 
+  test("the blend uses the discounted rates the row prints", () => {
+    const line = formatRoute(
+      route({
+        inputPerM: 0.1,
+        outputPerM: 0.3,
+        cacheReadPerM: 0.0025,
+        discountPercent: 50,
+        listInputPerM: 0.2,
+        listOutputPerM: 0.6,
+      }),
+      { uncached: 0.25, cached: 0.7, output: 0.05 },
+    );
+    expect(line).toContain("$0.100/$0.300/$0.003 $0.042");
+  });
+
   test("a recurring price window is noted at the end of the row", () => {
     expect(formatRoute(route({ priceNote: "50% 22:00-06:00" }))).toMatch(/\(50% 22:00-06:00\)$/);
   });
@@ -240,8 +255,30 @@ describe("formatRoute", () => {
     expect(line).toContain("-50%");
   });
 
+  test("an absent tier or campaign reserves no padding", () => {
+    const plain = formatRoute(route()).length;
+    expect(formatRoute(route({ tier: "flex" })).length).toBe(plain + 4);
+    expect(formatRoute(route({ discountPercent: 50 })).length).toBe(plain + 4);
+  });
+
   test("a route with no cache tier prints the column as absent", () => {
     expect(formatRoute(route({ cacheReadPerM: undefined }))).toMatch(/\$0\.200\/\$0\.600\/\s+-/);
+  });
+
+  test("the blended cell prices a million tokens at the given mix", () => {
+    const cacheHeavy = formatRoute(route(), { uncached: 0.1, cached: 0.85, output: 0.05 });
+    const outputHeavy = formatRoute(route(), { uncached: 0.1, cached: 0.05, output: 0.85 });
+    expect(cacheHeavy).toContain("$0.200/$0.600/$0.005 $0.054");
+    expect(outputHeavy).toContain("$0.200/$0.600/$0.005 $0.530");
+  });
+
+  test("the blended cell is absent without a workload mix", () => {
+    expect(formatRoute(route())).toContain("$0.005      -");
+  });
+
+  test("a route without a cache tier prices the cached share at input in the blend", () => {
+    const line = formatRoute(route({ cacheReadPerM: undefined }), { uncached: 0.1, cached: 0.85, output: 0.05 });
+    expect(line).toContain("$0.220");
   });
 
   test("a long router and provider name are printed whole", () => {
