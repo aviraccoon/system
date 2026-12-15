@@ -44,6 +44,14 @@ describe("parseCli", () => {
     expect(parseCli(["status", "--conceal"]).conceal).toBe(true);
   });
 
+  test("day takes a date and the report flags", () => {
+    const c = parseCli(["day", "2026-12-11", "--conceal", "--group-by", "note"]);
+    expect(c.positionals).toEqual(["day", "2026-12-11"]);
+    expect(c.conceal).toBe(true);
+    expect(c.groupBy).toBe("note");
+    expect(() => parseCli(["day", "2026-12-11", "--date", "2026-12-11"])).toThrow(/Unknown option/);
+  });
+
   test("--offset parses", () => {
     expect(parseCli(["start", "acme", "--offset", "25m"]).offset).toBe("25m");
     expect(parseCli(["start", "acme"]).offset).toBeUndefined();
@@ -130,6 +138,12 @@ describe("helpText", () => {
     expect(text).toContain("-f, --force");
   });
 
+  test("day help shows its date and report flags", () => {
+    const text = helpText(parseCli(["day", "--help"]));
+    expect(text).toContain("usage: harvest day <yyyy-mm-dd> [--conceal] [--group-by DIM]");
+    expect(text).toContain("--group-by <dim>");
+  });
+
   test("bare --help lists every command and points at per-command help", () => {
     const text = helpText(parseCli(["--help"]));
     expect(text).toContain("usage: harvest [<command>]");
@@ -139,6 +153,7 @@ describe("helpText", () => {
     expect(text).toContain("delete <entry-id> [--force]");
     expect(text).toContain("start <project> [<task>] [-n text] [--offset DUR]");
     expect(text).toContain("today [--conceal] [--group-by DIM]");
+    expect(text).toContain("day <yyyy-mm-dd> [--conceal] [--group-by DIM]");
     expect(text).not.toContain("hide money amounts");
   });
 

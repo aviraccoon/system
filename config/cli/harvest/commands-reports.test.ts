@@ -1,11 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import type { QueryParams } from "./api";
 import {
   auditIssues,
   auditRange,
   cmdAudit,
+  cmdDay,
   cmdMonth,
   cmdToday,
   cmdWeek,
+  dayRange,
   duplicateEntryIds,
   isWholeHour,
   monthRange,
@@ -275,6 +278,84 @@ describe("cmdToday views", () => {
     expect(r.text).toContain("today: 4:00 (2 entries)");
     expect(r.text).not.toContain("CZK");
     expect(r.text).not.toContain("400.00");
+  });
+});
+
+describe("cmdDay", () => {
+  const entries = [
+    timeEntry({
+      id: 2,
+      spent_date: "2026-12-11",
+      project: { id: 10, name: "Website" },
+      task: { id: 21, name: "Design" },
+      hours: 1,
+      notes: "Design home\nhttps://tracker.example/t/2",
+    }),
+    timeEntry({
+      id: 1,
+      spent_date: "2026-12-11",
+      project: { id: 10, name: "Website" },
+      task: { id: 20, name: "Development" },
+      hours: 3,
+      notes: "Build home\nhttps://tracker.example/t/1",
+    }),
+  ];
+
+  test("reads one date with the same layout as today", async () => {
+    const params: QueryParams[] = [];
+    const api = apiStub({
+      me: [{ id: 7, first_name: "A", last_name: "B", email: "a@b.c" }],
+      timeEntries: [
+        (p: QueryParams) => {
+          params.push(p);
+          return Promise.resolve(entries);
+        },
+      ],
+      company: [{ wants_timestamp_timers: false, currency: "czk" }],
+    });
+    const { deps } = makeDeps(api, { aliases: {}, hourlyRate: 100 });
+    const r = await cmdDay(deps, "2026-12-11");
+    expect(params[0]).toMatchObject({ user_id: 7, from: "2026-12-11", to: "2026-12-11" });
+    expect(r.text).toContain("2026-12-11: 4:00 (2 entries) — 400.00 CZK");
+    expect(r.text).toContain("  1  3:00  Acme / Website / Development — 300.00 CZK");
+    expect(r.text).toContain("  2  1:00  Acme / Website / Design — 100.00 CZK");
+    const json = r.json as { entries: unknown[]; total: number; totalAmount: number };
+    expect(json.entries).toHaveLength(2);
+    expect(json.total).toBe(4);
+    expect(json.totalAmount).toBe(400);
+  });
+
+  test("supports --group-by and --conceal", async () => {
+    const api = apiStub({
+      me: [{ id: 7, first_name: "A", last_name: "B", email: "a@b.c" }],
+      timeEntries: [entries],
+      company: [{ wants_timestamp_timers: false, currency: "czk" }],
+    });
+    const { deps } = makeDeps(api, { aliases: {}, hourlyRate: 100 });
+    const r = await cmdDay(deps, "2026-12-11", { groupBy: "task", conceal: true });
+    expect(r.text).toContain("2026-12-11: 4:00 (2 entries)");
+    expect(r.text).not.toContain("CZK");
+    expect(r.text).toContain("3:00  Website / Development");
+    expect(r.text).toContain("1:00  Website / Design");
+    const json = r.json as { groups: { key: string; hours: number }[] };
+    expect(json.groups.map((g) => [g.key, g.hours])).toEqual([
+      ["Website / Development", 3],
+      ["Website / Design", 1],
+    ]);
+  });
+
+  test("rejects malformed or nonexistent dates before any request", () => {
+    const { deps } = makeDeps(apiStub({}));
+    expect(cmdDay(deps, "tomorrow")).rejects.toThrow(/day must be yyyy-mm-dd/);
+    expect(cmdDay(deps, "2026-13-01")).rejects.toThrow(/day must be a real date/);
+    expect(cmdDay(deps, "2026-02-30")).rejects.toThrow(/day must be a real date/);
+  });
+
+  test("validates calendar dates in UTC, including four-digit years under 100", () => {
+    expect(dayRange("0099-12-31")).toEqual({ label: "0099-12-31", from: "0099-12-31", to: "0099-12-31" });
+    expect(dayRange("2024-02-29").to).toBe("2024-02-29");
+    expect(dayRange("2011-12-30").from).toBe("2011-12-30");
+    expect(() => dayRange("2023-02-29")).toThrow(/day must be a real date/);
   });
 });
 

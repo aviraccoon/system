@@ -516,29 +516,59 @@ export async function cmdDelete(
   };
 }
 
-export async function cmdToday(deps: Deps, opts: { conceal?: boolean; groupBy?: GroupDim } = {}): Promise<CmdResult> {
+export function dayRange(day: string): { label: string; from: string; to: string } {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) fail(`day must be yyyy-mm-dd, got "${day}"`);
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const da = Number(m[3]);
+  const d = new Date(0);
+  d.setUTCFullYear(y, mo - 1, da);
+  if (d.getUTCFullYear() !== y || d.getUTCMonth() !== mo - 1 || d.getUTCDate() !== da) {
+    fail(`day must be a real date, got "${day}"`);
+  }
+  return { label: day, from: day, to: day };
+}
+
+async function dayView(
+  deps: Deps,
+  label: string,
+  from: string,
+  to: string,
+  opts: { conceal?: boolean; groupBy?: GroupDim },
+): Promise<CmdResult> {
   const conceal = opts.conceal === true;
-  const today = await todayEntries(deps);
+  const me = await ensureMe(deps);
+  const entries = await deps.getApi().timeEntries({ user_id: me.id, from, to });
   const currency = await ensureCurrency(deps);
-  const todaySum = sumMoney(today, deps.cfg);
+  const sum = sumMoney(entries, deps.cfg);
+  const header = `${label}: ${formatHours(sum.hours)} (${entries.length} ${entries.length === 1 ? "entry" : "entries"})${moneySuffix(sum, currency, deps.cfg, conceal)}`;
   if (opts.groupBy) {
-    const grouped = groupedLines(today, opts.groupBy, deps.cfg, currency, conceal);
-    const lines = [
-      `today: ${formatHours(todaySum.hours)} (${today.length} ${today.length === 1 ? "entry" : "entries"})${moneySuffix(todaySum, currency, deps.cfg, conceal)}`,
-      ...grouped.lines,
-    ];
+    const grouped = groupedLines(entries, opts.groupBy, deps.cfg, currency, conceal);
     return {
-      text: lines.join("\n"),
-      json: { entries: today, total: totalHours(today), totalAmount: todaySum.amount, groups: grouped.groups },
+      text: [header, ...grouped.lines].join("\n"),
+      json: { entries, total: totalHours(entries), totalAmount: sum.amount, groups: grouped.groups },
     };
   }
-  const lines = [
-    `today: ${formatHours(todaySum.hours)} (${today.length} ${today.length === 1 ? "entry" : "entries"})${moneySuffix(todaySum, currency, deps.cfg, conceal)}`,
-  ];
-  for (const e of [...today].sort((a, b) => a.id - b.id)) {
+  const lines = [header];
+  for (const e of [...entries].sort((a, b) => a.id - b.id)) {
     lines.push(...entryLines(e, deps, currency, conceal));
   }
-  return { text: lines.join("\n"), json: { entries: today, total: totalHours(today), totalAmount: todaySum.amount } };
+  return { text: lines.join("\n"), json: { entries, total: totalHours(entries), totalAmount: sum.amount } };
+}
+
+export async function cmdToday(deps: Deps, opts: { conceal?: boolean; groupBy?: GroupDim } = {}): Promise<CmdResult> {
+  const today = localDateString(deps.now);
+  return dayView(deps, "today", today, today, opts);
+}
+
+export async function cmdDay(
+  deps: Deps,
+  day: string,
+  opts: { conceal?: boolean; groupBy?: GroupDim } = {},
+): Promise<CmdResult> {
+  const { label, from, to } = dayRange(day);
+  return dayView(deps, label, from, to, opts);
 }
 
 export function monthRange(monthArg: string | undefined, now: Date): { label: string; from: string; to: string } {

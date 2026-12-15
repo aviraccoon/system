@@ -11,5 +11,5 @@ Time tracking: the `harvest` CLI.
 - `harvest delete <id> [--force]` — confirms on a TTY, `--force` skips
 - `harvest audit [YYYY-MM]` — month scan: missing/URL-less notes, whole-hour durations
 - `harvest projects` · `harvest tasks <project>` · `harvest alias list`
-- `harvest --help` for more (reports: today, week, month)
+- `harvest --help` for more (reports: day, today, week, month)
 - Session sizing (wrap-up): `session-span --project <session-dir fragment> [--date today]` — pi session span, idle gaps, and active time as sizing input.

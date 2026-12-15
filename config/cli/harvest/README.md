@@ -34,6 +34,7 @@ Override `vault`, `item`, or the field names if your 1Password item differs. `ho
 | `harvest edit <id> [--hours H] [-n text] [--date D] [--project P] [--task T]` | edit an entry; `--project`/`--task` move it |
 | `harvest delete <id> [--force]` | delete; prompts on a TTY, agents use `--force` |
 | `harvest today` | today's entries and total |
+| `harvest day <yyyy-mm-dd>` | one day's entries and total |
 | `harvest week` | ISO week, per-day and per-project totals |
 | `harvest month [YYYY-MM]` | monthly overview, per-project hours and money |
 | `harvest audit [YYYY-MM \| --days N \| --from D --to D]` | scan a range for entries needing attention |
@@ -48,7 +49,7 @@ Project and task matches are fuzzy (name, code, or client; a number is an id), a
 
 - `edit --project P [--task T]` moves an entry. The project resolves by alias, id, or name (an alias's stored task is not used); without `--task`, the entry's task carries over when the target project has it, or the target has only one task — otherwise the command fails with the target's task list.
 - `audit` flags missing notes, notes without a link, zero/whole-hour durations, and duplicate entries; running entries skip the duration checks. A flagged locked entry needs its timesheet reopened first. It only reports — fix with `harvest edit <id>`.
-- `--group-by project|task|note` regroups today/week/month into one list with hours and money per group; tasks show as `project / task`, and notes group by their first line so the same item merges across days.
+- `--group-by project|task|note` regroups today/day/week/month into one list with hours and money per group; tasks show as `project / task`, and notes group by their first line so the same item merges across days.
 
 ## Notes
 
@@ -58,7 +59,7 @@ Project and task matches are fuzzy (name, code, or client; a number is an id), a
 - Duration accounts count hours; start/end accounts record `started_time`, and `log` derives a range ending now. `harvest whoami` shows the mode.
 - Projects and tasks cache in `~/.cache/harvest/cache.json`, 24 h TTL, refreshed by `harvest projects` and on a lookup miss. The list is your Harvest project assignments; Member roles cannot see account-wide projects. Neither file holds credentials.
 - A timer left running from a previous day is flagged `STALE` by `status`.
-- Money shows in status/today/week/month when a rate is known; `--conceal` strips it from text and JSON. `hourlyRate` in the config (e.g. `620`) overrides entry rates, and Member roles see no entry rates at all. Amounts use raw tracked hours (Harvest's 0.01 h = 36 s granularity) while H:MM rounds to the minute, so a total can differ from rate × displayed time. `billable` and report rounding are ignored; currency comes from the account.
+- Money shows in status/today/day/week/month when a rate is known; `--conceal` strips it from text and JSON. `hourlyRate` in the config (e.g. `620`) overrides entry rates, and Member roles see no entry rates at all. Amounts use raw tracked hours (Harvest's 0.01 h = 36 s granularity) while H:MM rounds to the minute, so a total can differ from rate × displayed time. `billable` and report rounding are ignored; currency comes from the account.
 - Windows runs the CLI, but the keychain/secret-tool auth fallback is absent — use 1Password or env vars there.
 
 ## Development

@@ -25,6 +25,7 @@ import {
   aliasSet,
   type CmdResult,
   cmdAudit,
+  cmdDay,
   cmdDelete,
   cmdEdit,
   cmdLog,
@@ -102,7 +103,7 @@ const FLAGS: FlagSpec[] = [
     type: "string",
     synopsis: "[--group-by DIM]",
     usage: "--group-by <dim>",
-    help: "group today/week/month by project|task|note",
+    help: "group today/day/week/month by project|task|note",
   },
   {
     key: "remove",
@@ -117,7 +118,7 @@ const FLAGS: FlagSpec[] = [
     type: "boolean",
     synopsis: "[--conceal]",
     usage: "--conceal",
-    help: "hide money amounts (status/today/week/month)",
+    help: "hide money amounts (status/today/day/week/month)",
   },
   { key: "json", type: "boolean", global: true, synopsis: "", usage: "--json", help: "machine-readable output" },
   { key: "help", type: "boolean", short: "h", global: true, synopsis: "", usage: "-h, --help", help: "this help" },
@@ -209,6 +210,17 @@ const COMMANDS: CommandSpec<Deps, CmdResult, Cli>[] = [
       min: 0,
       max: 0,
       run: async (deps, _p, cli) => cmdToday(deps, { conceal: cli.conceal, groupBy: cli.groupBy }),
+    },
+  },
+  {
+    name: "day",
+    args: "day <yyyy-mm-dd>",
+    summary: "entries and total for one day",
+    flags: ["conceal", "group-by"],
+    handler: {
+      min: 1,
+      max: 1,
+      run: async (deps, p, cli) => cmdDay(deps, p[0] ?? "", { conceal: cli.conceal, groupBy: cli.groupBy }),
     },
   },
   {
