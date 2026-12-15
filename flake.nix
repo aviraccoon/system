@@ -76,6 +76,31 @@
         import nixpkgs-unstable {
           inherit system;
           config.allowUnfree = true;
+          overlays = [
+            # 2026-12-15: gnuplot 6.0.6 declares an info output but installs it
+            # only inside the withX branch, which is false on Darwin. Fixed
+            # upstream in af749a65; once nixpkgs-unstable picks it up the
+            # check below throws until the workaround is deleted.
+            (final: prev: {
+              gnuplot =
+                let
+                  needsInfoFix =
+                    prev.stdenv.hostPlatform.isDarwin
+                    && nixpkgs.lib.elem "info" (prev.gnuplot.outputs or [ ])
+                    && !(nixpkgs.lib.hasInfix "install-info" (prev.gnuplot.postInstall or ""));
+                in
+                if needsInfoFix then
+                  prev.gnuplot.overrideAttrs (old: {
+                    postInstall = (old.postInstall or "") + ''
+                      make -C docs install-info
+                    '';
+                  })
+                else if prev.stdenv.hostPlatform.isDarwin then
+                  throw "gnuplot: the info output workaround in flake.nix is unnecessary; delete the gnuplot overlay"
+                else
+                  prev.gnuplot;
+            })
+          ];
         };
 
       # Helper to create darwin configurations with common settings
