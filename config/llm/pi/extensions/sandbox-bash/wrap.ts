@@ -31,13 +31,15 @@ export function escapeRegex(value: string): string {
 }
 
 /** `-D NAME=value` arguments for profile.sbpl. */
-export function profileParams(paths: SandboxPaths): string[] {
+export function profileParams(paths: SandboxPaths, logTag: string): string[] {
   const home = paths.home;
   return [
     // Every dot-entry directly under $HOME is closed, then reopened only where a
     // tool provably needs it. Credential material is dotfiles, and a list of
     // credential paths cannot stay complete, so the class is what gets closed.
     `HOME_DOTFILES=^${escapeRegex(home)}/\\.[^/]*`,
+    // Tags every kernel violation this invocation causes for the log watcher.
+    `SANDBOX_LOG_TAG=${logTag}`,
     // Node realpaths a script entry by lstat-ing each segment, so the
     // segments between $HOME and the reopened subtrees below must resolve.
     `HOME_LOCAL=${home}/.local`,
@@ -71,6 +73,11 @@ export function profileParams(paths: SandboxPaths): string[] {
 }
 
 export type SandboxMode = "override" | "extra" | null;
+
+/** The tool name a hint may point at for an unrestricted shell, if one is active. */
+export function unrestrictedEscape(mode: SandboxMode, activeTools: readonly string[]): string | undefined {
+  return mode === "extra" && activeTools.includes("bash") ? "bash" : undefined;
+}
 
 export interface ActivationInput {
   platform: string;
@@ -144,6 +151,45 @@ export interface ThemeLike {
  */
 const REFUSAL_OUTPUT = /Operation not permitted|Permission denied|Not a directory/i;
 
+export interface SandboxViolation {
+  processName: string;
+  pid: number;
+  operation: string;
+  target: string;
+  tag: string;
+}
+
+const VIOLATION_MESSAGE = /Sandbox:\s*(.+?)\((\d+)\)\s+deny\([^)]*\)\s*(\S+)(?: ([^\n]*))?(?:\n(.+))?$/s;
+
+/** Parse one `log stream --style ndjson` line into a tagged kernel violation. */
+export function parseViolationLine(line: string): SandboxViolation | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("{")) return null;
+  let event: unknown;
+  try {
+    event = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  const message = (event as { eventMessage?: unknown }).eventMessage;
+  if (typeof message !== "string") return null;
+  const match = VIOLATION_MESSAGE.exec(message);
+  if (!match) return null;
+  const tag = match[5]?.trim() ?? "";
+  if (!tag) return null;
+  return {
+    processName: match[1].trim(),
+    pid: Number(match[2]),
+    operation: match[3],
+    target: match[4]?.trim() ?? "",
+    tag,
+  };
+}
+
+export function isNetworkViolation(violation: SandboxViolation): boolean {
+  return violation.operation === "network-outbound";
+}
+
 /** What the tool knows about the call it is judging. */
 export interface SandboxCall {
   output: string;
@@ -154,18 +200,59 @@ export interface SandboxCall {
    * confined shell *is* `bash` (`sandboxMode` "override"), so naming `bash` there
    * would name the tool the agent is already in. */
   escape?: string;
+  /** Tools active in this session; web tools are only offered when present. */
+  activeTools?: readonly string[];
+  /** Kernel violations tagged for this invocation, when the log watcher saw them. */
+  violations?: readonly SandboxViolation[];
+}
+
+const WEB_TOOLS = ["web_search", "web_fetch"] as const;
+
+function joinTools(names: readonly string[]): string {
+  const quoted = names.map((name) => `\`${name}\``);
+  if (quoted.length <= 1) return quoted.join("");
+  if (quoted.length === 2) return `${quoted[0]} or ${quoted[1]}`;
+  return `${quoted.slice(0, -1).join(", ")}, or ${quoted.slice(-1).join("")}`;
+}
+
+function describeNetworkViolation(violation: SandboxViolation): string {
+  const detail = violation.target ? `network-outbound ${violation.target}` : violation.operation;
+  if (violation.target.includes("mDNSResponder")) return `a DNS lookup (${detail})`;
+  if (violation.target.startsWith("remote")) return `an outbound connection (${detail})`;
+  if (violation.target.startsWith("/") || violation.target.includes("unix-socket")) {
+    return `a local socket (${detail})`;
+  }
+  return `a blocked network operation (${detail})`;
+}
+
+function networkReach(shell: string | undefined, activeTools: readonly string[]): string {
+  const web = WEB_TOOLS.filter((name) => activeTools.includes(name));
+  if (shell) return `Use ${joinTools([shell, ...web])} for network access.`;
+  if (web.length > 0) {
+    return `No shell in this process can reach the network; use ${joinTools(web)} for web requests, or report the need instead of retrying.`;
+  }
+  return "No shell in this process can reach the network; report the need instead of retrying.";
 }
 
 /**
- * One line saying the sandbox may be the thing that refused this, or null.
+ * One line saying the sandbox refused the call, or null.
  *
- * Without it a refusal reads as a filesystem error — `Operation not permitted` from
- * `ls`/`cat`/`stat`, `Not a directory` from `cd` — which sends the next step looking
- * for a missing file instead of reaching for `bash`. Deliberately a plain pattern over
- * the output: anything sharper (which paths the profile reopens, whether the path is a
- * directory) means a second copy of `profile.sbpl` in TypeScript, which drifts.
+ * A tagged kernel violation is the primary evidence: the log stream names
+ * `network-outbound` without depending on a client's wording or exit status, so a
+ * pipeline that hides a failed network client still gets the hint. Without one, a
+ * failed call whose output carries an errno still gets the filesystem hint; that
+ * fallback stays a plain pattern over output because anything sharper (which paths
+ * the profile reopens, whether the path is a directory) means a second copy of
+ * `profile.sbpl` in TypeScript, which drifts.
  */
 export function sandboxDenialHint(call: SandboxCall): string | null {
+  const network = call.violations?.find(isNetworkViolation);
+  if (network) {
+    return (
+      `[read-only sandbox] this shell has no network access: the sandbox blocked ${describeNetworkViolation(network)}. ` +
+      networkReach(call.escape, call.activeTools ?? [])
+    );
+  }
   if (!call.failed || !REFUSAL_OUTPUT.test(call.output)) return null;
   const reach = call.escape
     ? `Use \`${call.escape}\` for a path or operation this shell cannot reach.`

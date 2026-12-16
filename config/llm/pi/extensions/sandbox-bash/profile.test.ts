@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { SandboxLogWatcher } from "./log-watch";
+import { nestable } from "./test-util";
 import { boundaryProbeScript, profileParams, SANDBOX_EXEC, sandboxArgs } from "./wrap";
 
 const PROFILE = join(import.meta.dir, "profile.sbpl");
@@ -25,22 +27,6 @@ function deniedOutput(script: string): string {
   }
 }
 
-/**
- * These tests spawn `sandbox-exec`, so the darwin sandbox has to be available to
- * *this* process. It is not when the suite runs inside the confined shell — a
- * nested `sandbox_apply` is refused — so the suite skips there instead of failing.
- * That keeps `mise tree-check config/llm/pi` usable from `bash_readonly`.
- */
-function nestable(): boolean {
-  if (process.platform !== "darwin" || !existsSync(SANDBOX_EXEC)) return false;
-  const dir = mkdtempSync(join(tmpdir(), "sandbox-probe-"));
-  const allowAll = join(dir, "allow-all.sbpl");
-  writeFileSync(allowAll, "(version 1)\n(allow default)\n");
-  const ok = runs(allowAll, [], ":");
-  rmSync(dir, { recursive: true, force: true });
-  return ok;
-}
-
 const HOME = (() => {
   try {
     return realpathSync(homedir());
@@ -49,7 +35,7 @@ const HOME = (() => {
   }
 })();
 
-const PARAMS = profileParams({ home: HOME });
+const PARAMS = profileParams({ home: HOME }, "probe-tag");
 
 describe.skipIf(!nestable())("profile.sbpl", () => {
   it("holds against the profile the extension loads", () => {
@@ -66,6 +52,25 @@ describe.skipIf(!nestable())("profile.sbpl", () => {
     expect(runs(allowAll, PARAMS, boundaryProbeScript())).toBe(false);
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it("tags kernel violations for the invocation's log watcher", async () => {
+    const watcher = new SandboxLogWatcher({ graceMs: 250 });
+    try {
+      watcher.start();
+      expect(await watcher.ensureReady()).toBe(true);
+      const call = watcher.begin();
+      const params = profileParams({ home: HOME }, call.tag);
+      execFileSync(
+        SANDBOX_EXEC,
+        sandboxArgs(PROFILE, params, "/usr/bin/nc -z -G 1 127.0.0.1 1 >/dev/null 2>&1 || true"),
+        { stdio: "ignore" },
+      );
+      const violations = await watcher.finish(call);
+      expect(violations.some((v) => v.operation === "network-outbound" && v.tag === call.tag)).toBe(true);
+    } finally {
+      watcher.stop();
+    }
+  }, 10_000);
 
   it("refuses a write outside scratch, leaving nothing behind", () => {
     const script = `if touch "$HOME/.pi-sandbox-probe" 2>/dev/null; then rm -f "$HOME/.pi-sandbox-probe"; exit 0; fi; exit 1`;

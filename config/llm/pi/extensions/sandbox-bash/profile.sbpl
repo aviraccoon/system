@@ -10,10 +10,14 @@
 
 (allow default)
 
+; Every deny rule carries the invocation's SANDBOX_LOG_TAG so the kernel's
+; sandbox violation log names the call that hit it; the extension watches that
+; stream.
+
 ; No writes anywhere. With writes denied by default and only scratch space
 ; re-allowed, dotfiles, .git/hooks and .mcp.json are covered without a rule of their
 ; own.
-(deny file-write*)
+(deny file-write* (with message (param "SANDBOX_LOG_TAG")))
 (allow file-write*
   (subpath (param "SCRATCH_VAR_FOLDERS"))
   (subpath (param "SCRATCH_TMP"))
@@ -30,18 +34,19 @@
 ; This covers unix sockets too, which is deliberate: the Docker socket is root on
 ; the host, and a client that can ask the nix daemon to build has asked for code to
 ; run outside this profile. Both need the write+network posture.
-(deny network-outbound)
+(deny network-outbound (with message (param "SANDBOX_LOG_TAG")))
 (deny mach-lookup
   (global-name "com.apple.securityd")
   (global-name "com.apple.SecurityServer")
-  (global-name "com.apple.pasteboard.1"))
+  (global-name "com.apple.pasteboard.1")
+  (with message (param "SANDBOX_LOG_TAG")))
 
 ; Credential material is dotfiles, and a list of credential paths cannot stay
 ; complete: new tools add new stores, and every store the list misses stays
 ; readable. So the class is closed instead — every dot-entry directly under $HOME
 ; — and the few paths tools need are reopened below. An unknown token file is
 ; unreadable by default, which is the safe direction for a boundary to fail.
-(deny file-read* (regex (param "HOME_DOTFILES")))
+(deny file-read* (regex (param "HOME_DOTFILES")) (with message (param "SANDBOX_LOG_TAG")))
 
 ; Reopened because git treats a denied config path as fatal, mise needs its own
 ; state, and a login shell sources its startup files (`.zshrc`,
@@ -81,7 +86,8 @@
   (subpath (param "HOME_SOPS"))
   (subpath (param "HOME_GCLOUD"))
   (subpath (param "HOME_KUBE"))
-  (subpath (param "HOME_KEYCHAINS")))
+  (subpath (param "HOME_KEYCHAINS"))
+  (with message (param "SANDBOX_LOG_TAG")))
 
 ; Secret-bearing filenames, anywhere on the filesystem — the machine-level stores
 ; above are not the whole problem. A checkout carries its own: terraform writes
@@ -142,4 +148,5 @@
   (regex #"/([^/]*[-_.])?(secrets?|credentials?|passwords?|passwd)\.(json|ya?ml|txt|ini|cfg|conf|toml|xml|properties|env|b64|enc)$")
   ; leftover copies of a config, which keep the secret and lose the ignore rule
   (regex #"/[^/]*\.(bak|orig|save|old|backup|swp|swo)$")
-  (regex #"/[^/]*~$"))
+  (regex #"/[^/]*~$")
+  (with message (param "SANDBOX_LOG_TAG")))

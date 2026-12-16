@@ -25,6 +25,7 @@
  * confirming a call the OS already confines.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import * as os from "node:os";
@@ -34,6 +35,7 @@ import { createBashToolDefinition, type ExtensionAPI } from "@earendil-works/pi-
 import { Text } from "@earendil-works/pi-tui";
 import { BASH_SANDBOX_ENV, SANDBOX_COMMAND_ENV } from "../shared/sandbox";
 import { CONFINED_TOOL, READONLY_TOOL } from "../shared/shell-tools";
+import { type SandboxCallLog, SandboxLogWatcher } from "./log-watch";
 import {
   boundaryProbeScript,
   formatReadonlyCall,
@@ -43,6 +45,7 @@ import {
   sandboxCommand,
   sandboxDenialHint,
   sandboxMode,
+  unrestrictedEscape,
 } from "./wrap";
 
 const PROFILE = path.join(path.dirname(fileURLToPath(import.meta.url)), "profile.sbpl");
@@ -71,7 +74,8 @@ export default function sandboxBash(pi: ExtensionAPI) {
   delete process.env[BASH_SANDBOX_ENV];
   if (mode === null) return;
 
-  const params = profileParams({ home: real(os.homedir()) });
+  const home = real(os.homedir());
+  const probeParams = profileParams({ home }, "probe");
 
   // Smoke-test the boundary, not the profile's syntax. A profile that parses but
   // no longer confines would still set the marker and let the gate auto-allow a
@@ -79,10 +83,13 @@ export default function sandboxBash(pi: ExtensionAPI) {
   // can show a $HOME write refused, a credential path unreadable, and a scratch
   // write allowed.
   try {
-    execFileSync(SANDBOX_EXEC, sandboxArgs(PROFILE, params, boundaryProbeScript()), { stdio: "ignore" });
+    execFileSync(SANDBOX_EXEC, sandboxArgs(PROFILE, probeParams, boundaryProbeScript()), { stdio: "ignore" });
   } catch {
     return;
   }
+
+  const watcher = new SandboxLogWatcher();
+  const callLog = new AsyncLocalStorage<SandboxCallLog>();
 
   const confinedTool = mode === "override" ? CONFINED_TOOL : READONLY_TOOL;
 
@@ -91,20 +98,24 @@ export default function sandboxBash(pi: ExtensionAPI) {
   // parameters/execute — renderCall and renderResult are dropped. A tool with no
   // renderCall shows its output in the TUI with no command above it.
   const tool = createBashToolDefinition(process.cwd(), {
-    spawnHook: ({ command, cwd, env }) => ({
-      command: sandboxCommand(PROFILE, params),
-      cwd,
-      env: {
-        ...env,
-        // The command travels as a value, not as shell text: the wrapper's shell
-        // expands this into an argument for the sandboxed shell, so nothing in
-        // the command can break out of the wrapper.
-        [SANDBOX_COMMAND_ENV]: command,
-        // Read-only git commands still want to refresh the index, which is a
-        // write the profile denies.
-        GIT_OPTIONAL_LOCKS: "0",
-      },
-    }),
+    spawnHook: ({ command, cwd, env }) => {
+      const call = callLog.getStore();
+      const params = profileParams({ home }, call?.tag ?? "unattributed");
+      return {
+        command: sandboxCommand(PROFILE, params),
+        cwd,
+        env: {
+          ...env,
+          // The command travels as a value, not as shell text: the wrapper's shell
+          // expands this into an argument for the sandboxed shell, so nothing in
+          // the command can break out of the wrapper.
+          [SANDBOX_COMMAND_ENV]: command,
+          // Read-only git commands still want to refresh the index, which is a
+          // write the profile denies.
+          GIT_OPTIONAL_LOCKS: "0",
+        },
+      };
+    },
   });
 
   const execute = async (
@@ -114,17 +125,26 @@ export default function sandboxBash(pi: ExtensionAPI) {
     onUpdate: Parameters<typeof tool.execute>[3],
     ctx: Parameters<typeof tool.execute>[4],
   ) => {
-    const result = await tool.execute(id, args, signal, onUpdate, ctx);
+    await watcher.ensureReady();
+    const call = watcher.begin();
+    const { result, violations } = await callLog
+      .run(call, () => tool.execute(id, args, signal, onUpdate, ctx))
+      .then(async (result) => {
+        const violations = await watcher.finish(call);
+        return { result, violations };
+      })
+      .finally(() => watcher.end(call));
     // A refused lookup surfaces as the command's own error text, so the result is the
     // first place the sandbox can name itself as the cause.
     const first = result.content[0];
     const output = first?.type === "text" ? first.text : "";
+    const activeTools = pi.getActiveTools();
     const hint = sandboxDenialHint({
       output,
       failed: result.isError === true,
-      // In a subagent the confined shell is registered as `bash`, so naming it would
-      // point at the tool that just failed; only the main session has an unrestricted one.
-      escape: mode === "override" ? undefined : "bash",
+      escape: unrestrictedEscape(mode, activeTools),
+      activeTools,
+      violations,
     });
     if (!hint) return result;
     return { ...result, content: [{ type: "text" as const, text: `${output}\n\n${hint}` }] };
@@ -141,6 +161,10 @@ export default function sandboxBash(pi: ExtensionAPI) {
     if (component instanceof Text) component.setText(formatReadonlyCall(args, theme));
     return component;
   };
+
+  pi.on("session_shutdown", () => {
+    watcher.stop();
+  });
 
   if (mode === "override") {
     pi.registerTool({ ...tool, execute });

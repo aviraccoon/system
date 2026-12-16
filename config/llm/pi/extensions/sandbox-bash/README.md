@@ -49,17 +49,27 @@ writable either.
 - **Off macOS, or when the profile fails its boundary probe**: nothing is registered,
   and the gate keeps confirming `bash`.
 - **Which commands run is not restricted** — only what they can touch.
-- **A refusal names itself**: when the profile denies a lookup, the result carries a
-  `[read-only sandbox]` line saying so. Without it a denied path reads as a filesystem
-  error — `Operation not permitted` from `ls`/`cat`/`stat`, or `Not a directory` from
-  `cd` — which sends the next step looking for a missing file or a broken mount.
+- **A refusal names itself**: when a failed command reports a denied lookup, or
+  the kernel log records a blocked network operation, the result carries a
+  `[read-only sandbox]` line saying the sandbox may be the cause or naming the
+  blocked operation. The
+  profile tags every deny rule with the invocation's log tag, and a `log stream`
+  watcher in the host process attributes kernel violations to the call, so a
+  network block still reaches the agent when a pipeline hides the failing client's
+  exit status. The hint names only active alternatives (`bash` when an
+  unrestricted one exists, `web_search`/`web_fetch` when enabled), and falls back
+  to the errno pattern when the watcher is unavailable.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
 | `index.ts` | Activation, boundary probe, tool registration |
+| `index.test.ts` | Session wiring tests for the tool result hint |
+| `log-watch.ts` | Kernel sandbox-violation log watcher and per-call tag routing |
+| `log-watch.test.ts` | Tests for the watcher |
 | `profile.test.ts` | Tests for the Seatbelt profile |
-| `wrap.ts` | Pure: `-D` params, shell quoting, the wrapper command |
+| `test-util.ts` | Shared test probe for nested sandbox availability |
+| `wrap.ts` | Pure: `-D` params, shell quoting, violation parsing, hint text, the wrapper command |
 | `profile.sbpl` | The Seatbelt profile |
 | `wrap.test.ts` | Tests for the wrapper |
