@@ -96,14 +96,13 @@
 ; tokens live in per-repo rc files. The $HOME dotfile rule reaches only $HOME's own
 ; entries, so none of these are covered by it.
 ;
-; Matching on the path also blocks path resolution, so a scratch tree containing
-; one of these names cannot be removed either.
+; Metadata stays readable so git can stat a tracked file without an error; the
+; content and extended attributes stay denied.
 ;
 ; `.env` is deliberately absent. Those files hold 1Password `op://` references, and
 ; nothing in this shell can resolve one (`~/.config/op` and the keychain are denied,
-; and there is no network). Where one is tracked, the deny broke `git status` in that
-; repo.
-(deny file-read*
+; and there is no network).
+(deny file-read-data file-read-xattr
   ; `secrets/` can hold source or docs, so only file-shaped names match.
   (regex #"/secrets/[^/]*\.(ya?ml|json|env|txt|ini|cfg|conf|toml|xml|properties|b64|enc|pem|key|p12|pfx|tfvars|tfstate|csv|log|sql)$")
   (regex #"/[^/]*\.(pem|key|p12|pfx|cert|keystore)$")

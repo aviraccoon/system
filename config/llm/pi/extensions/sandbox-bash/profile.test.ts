@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { SandboxLogWatcher } from "./log-watch";
@@ -24,6 +24,18 @@ function deniedOutput(script: string): string {
     return "";
   } catch (err) {
     return (err as { stderr?: Buffer }).stderr?.toString() ?? "";
+  }
+}
+
+function profileOutput(script: string): string {
+  try {
+    return execFileSync(SANDBOX_EXEC, sandboxArgs(PROFILE, PARAMS, script), {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (err) {
+    const failed = err as { stdout?: string; stderr?: string };
+    return `${failed.stdout ?? ""}${failed.stderr ?? ""}`;
   }
 }
 
@@ -80,6 +92,42 @@ describe.skipIf(!nestable())("profile.sbpl", () => {
 
   it("allows a scratch write", () => {
     expect(runs(PROFILE, PARAMS, `f=$(mktemp) && rm -f "$f"`)).toBe(true);
+  });
+
+  it("keeps metadata of a secret-named file readable while denying its content and xattrs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sandbox-bash-secret-"));
+    const secrets = join(dir, "secrets");
+    const file = join(secrets, "synthetic.yaml");
+    try {
+      mkdirSync(secrets);
+      writeFileSync(file, "synthetic: true\n");
+      execFileSync("xattr", ["-w", "com.example.test", "value", file]);
+      expect(runs(PROFILE, PARAMS, `stat "${file}" >/dev/null 2>&1`)).toBe(true);
+      expect(deniedOutput(`cat "${file}"`)).toContain("not permitted");
+      // /bin/ls -l@ reads xattr sizes through file-read-xattr; denial shows -1.
+      expect(profileOutput(`/bin/ls -l@ "${file}"`)).toMatch(/com\.example\.test\s+-1/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not break git status on a tracked secret-named file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sandbox-bash-git-"));
+    const secrets = join(dir, "secrets");
+    const file = join(secrets, "synthetic.yaml");
+    try {
+      mkdirSync(secrets);
+      writeFileSync(file, "synthetic: true\n");
+      // An old mtime before staging keeps git from hashing the denied content.
+      const past = new Date(2020, 0, 1);
+      utimesSync(file, past, past);
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      execFileSync("git", ["add", "secrets/synthetic.yaml"], { cwd: dir });
+      const output = profileOutput(`cd "${dir}" && GIT_OPTIONAL_LOCKS=0 git status --porcelain 2>&1`);
+      expect(output).toBe("A  secrets/synthetic.yaml\n");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("refuses a credential read", () => {

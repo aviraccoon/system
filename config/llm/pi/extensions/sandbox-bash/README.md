@@ -27,9 +27,9 @@ between `$HOME` and those subtrees are allowed too (`~/.local`, `~/.local/share`
 lstat-ing each ancestor. Literals, not a subtree allow: the class deny stays in
 force for every other dot-entry, including names no filename deny matches.
 Credential stores inside those paths stay denied, and secret-bearing filenames are
-denied anywhere on the filesystem —
-the deny also blocks path resolution, so a scratch tree containing a matching name
-cannot be removed either. `profile.sbpl` is the authority for these lists.
+denied anywhere on the filesystem: their content and extended attributes are
+closed while metadata stays readable, so `git status` can stat a tracked file.
+`profile.sbpl` is the authority for these lists.
 
 Keychain and pasteboard access is denied too, by Mach service name.
 
