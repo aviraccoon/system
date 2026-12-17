@@ -26,6 +26,10 @@
   (literal "/dev/stderr")
   (literal "/dev/tty"))
 
+; Process startup writes to the kernel's DTrace helper device; denying that
+; write logs a violation.
+(allow file-write-data (literal "/dev/dtracehelper"))
+
 ; No outbound network. This is what makes broad reads safe — without it a command
 ; could ship whatever it read anywhere. The Mach denies cover the services that
 ; hold credentials: a keychain is reached by service name, not by path, so denying

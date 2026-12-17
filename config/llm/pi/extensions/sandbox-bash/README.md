@@ -15,7 +15,7 @@ extensions: sandbox-bash
 | | |
 |---|---|
 | reads | everything except dot-entries under `$HOME` and the credential paths `profile.sbpl` denies |
-| writes | temp space (`/tmp`, `$TMPDIR`) and `/dev/{null,stdout,stderr,tty}` |
+| writes | temp space (`/tmp`, `$TMPDIR`), `/dev/{null,stdout,stderr,tty}`, and `/dev/dtracehelper` (data writes only) |
 | network | none |
 | exec | allowed — confinement is about what a process can touch, not what it can run |
 

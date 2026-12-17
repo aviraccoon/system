@@ -130,6 +130,23 @@ describe.skipIf(!nestable())("profile.sbpl", () => {
     }
   });
 
+  it("does not log a violation for the trace-helper write", async () => {
+    const watcher = new SandboxLogWatcher({ graceMs: 250 });
+    try {
+      watcher.start();
+      expect(await watcher.ensureReady()).toBe(true);
+      const call = watcher.begin();
+      const params = profileParams({ home: HOME }, call.tag);
+      const script = "/bin/echo ok >/dev/null; /usr/bin/nc -z -G 1 127.0.0.1 1 >/dev/null 2>&1 || true";
+      execFileSync(SANDBOX_EXEC, sandboxArgs(PROFILE, params, script), { stdio: "ignore" });
+      const violations = await watcher.finish(call);
+      expect(violations.some((violation) => violation.operation === "network-outbound")).toBe(true);
+      expect(violations.some((violation) => violation.target === "/dev/dtracehelper")).toBe(false);
+    } finally {
+      watcher.stop();
+    }
+  }, 10_000);
+
   it("refuses a credential read", () => {
     for (const path of [".ssh", ".aws", ".gnupg", ".config/sops", ".config/gcloud"]) {
       if (!existsSync(join(HOME, path))) continue;
