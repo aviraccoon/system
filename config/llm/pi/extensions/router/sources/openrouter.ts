@@ -28,16 +28,23 @@ import {
   type ZdrCatalog,
 } from "../../shared/or-catalog";
 import { pricePerMillion, type Route } from "../../shared/route-catalog";
+import {
+  type PinEntryData,
+  type PinEntryLike,
+  parsePinEntryData,
+  pinEntryData,
+  ROUTER_PIN_ENTRY_TYPE,
+  type RoutePin,
+  restorePin,
+} from "../../shared/route-pin";
 import type { RouteSource } from "./types";
 
 const silentLog: OrCatalogLog = { info: () => {}, warn: () => {} };
 
-export interface Pin {
-  model: string;
-  endpoint: string;
-}
+export type Pin = RoutePin;
+export const PIN_ENTRY_TYPE = ROUTER_PIN_ENTRY_TYPE;
+export { type PinEntryData, type PinEntryLike, parsePinEntryData, pinEntryData, restorePin };
 
-export const PIN_ENTRY_TYPE = "router-pin";
 const ZDR_SETTINGS_URL = "https://openrouter.ai/settings/privacy";
 
 /** True for any provider routed through OpenRouter: the built-in provider or a
@@ -115,45 +122,6 @@ export function pinVerdict(candidate: PinCandidate, assertsZdr: boolean): PinVer
   return { ok: true };
 }
 
-/** The custom entry stored on every pin and clear. */
-export interface PinEntryData {
-  pin: Pin | null;
-}
-
-export function pinEntryData(pin: Pin | undefined): PinEntryData {
-  return { pin: pin ? { model: pin.model, endpoint: pin.endpoint } : null };
-}
-
-/** `undefined` ignores a malformed entry; `null` is an explicit clear. */
-export function parsePinEntryData(data: unknown): Pin | null | undefined {
-  if (!isRecord(data) || !("pin" in data)) return undefined;
-  if (data.pin === null) return null;
-  if (!isRecord(data.pin)) return undefined;
-  const { model, endpoint } = data.pin;
-  if (typeof model !== "string" || model === "" || typeof endpoint !== "string" || endpoint === "") {
-    return undefined;
-  }
-  return { model, endpoint };
-}
-
-export interface PinEntryLike {
-  type?: string;
-  customType?: string;
-  data?: unknown;
-}
-
-/** The pin left by the latest pin or clear entry on the session branch. */
-export function restorePin(entries: readonly PinEntryLike[]): Pin | undefined {
-  let pin: Pin | undefined;
-  for (const entry of entries) {
-    if (entry?.type !== "custom" || entry.customType !== PIN_ENTRY_TYPE) continue;
-    const parsed = parsePinEntryData(entry.data);
-    if (parsed === undefined) continue;
-    pin = parsed === null ? undefined : parsed;
-  }
-  return pin;
-}
-
 /** The data-policy rejection this pin can cause, as an assistant error. */
 export function isDataPolicyRefusal(message: unknown): boolean {
   const m = message as { role?: string; errorMessage?: string };
@@ -162,26 +130,6 @@ export function isDataPolicyRefusal(message: unknown): boolean {
 
 export function dataPolicyRefusalNotice(pin: Pin): string {
   return `OpenRouter rejected the pinned endpoint ${pin.endpoint} under its data policy; clear the pin from the picker in /router.`;
-}
-
-/** The provider a route resolves under: an endpoint route stays on the current
- * OpenRouter-backed provider when it serves the same model, otherwise the
- * source's provider id is used. */
-export function routeProviderId(
-  route: { source: string; id: string; pin?: string },
-  currentModel: { provider?: string; baseUrl?: string } | undefined,
-  hasModel: (provider: string, id: string) => boolean,
-): string {
-  if (
-    route.pin !== undefined &&
-    currentModel &&
-    isOpenRouterModel(currentModel) &&
-    currentModel.provider &&
-    hasModel(currentModel.provider, route.id)
-  ) {
-    return currentModel.provider;
-  }
-  return route.source;
 }
 
 function checkpointOf(modelId: string): string {
@@ -315,6 +263,7 @@ function cachedOpenRouterRoutes(current?: { id: string; provider: string; baseUr
 
 export const openrouter: RouteSource = {
   cached: cachedOpenRouterRoutes,
+  appliesPinTo: (model) => isOpenRouterModel(model),
   id: "openrouter",
   title: "OpenRouter",
   routes: async (options = {}) => {

@@ -10,6 +10,7 @@
 
 import type { OrCatalogLog } from "../../shared/or-catalog";
 import type { PiModel, Route } from "../../shared/route-catalog";
+import type { RouteTargetModel } from "../../shared/route-select";
 
 /** The pi provider a source registers, when its model ids are callable as-is. */
 export interface RouteSourceProvider {
@@ -38,6 +39,8 @@ export interface RouteSource {
   /** What the picker and `/router` print. */
   title: string;
   provider?: RouteSourceProvider;
+  /** Whether this source's endpoint pins apply to a model on another provider id. */
+  appliesPinTo?(model: RouteTargetModel): boolean;
   routes(options?: RouteQuery): Promise<Route[]>;
   /** Routes from cache only, for a caller that must not wait. */
   cached?(current?: RouteQuery["current"]): Route[] | undefined;

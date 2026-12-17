@@ -29,8 +29,9 @@ source line.
 ```
 
 `name` and `description` are required. `tools` and `extensions` are comma-separated lists, `model`
-pins a `provider/model-id`, `role` names a chain in `roles.json`, and `thinking` sets a level
-(`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
+pins a `provider/model-id`, `role` names a chain in `roles.json`, `thinking` sets a level
+(`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`), and `autoPick` opts a pinned `model`
+into route resolution (role targets use the chain entry's `autoPick` in `roles.json`).
 
 Definitions load from these roots, lowest precedence first:
 
@@ -90,8 +91,25 @@ only add the sandbox.
   under its default mode that is nothing.
 
 A worker is single mode only: pass `task` and no `agent`, `tasks` or `chain`. Its model comes from
-the `subagent` role; with no such role, pi's default. It loads the gate and `agents-loader` like
-every child, and it gets the built-in tool set, so, unlike an agent file, it cannot narrow them.
+the `subagent` role; with no such role, pi's default. It loads `agents-loader`, `permission-gate`,
+and `router` like every child, and it gets the built-in tool set, so, unlike an agent file, it cannot
+narrow them.
+
+## Route auto-pick
+
+Before spawning, each resolved target passes through the router extension's route selection:
+
+- A stored parent-session pin for the same model is inherited first.
+- Otherwise, when the router preference `subagentAutoPick` is on (default on) or the target sets
+  `autoPick: true`, the parent selects the best eligible route for the target's model across the
+  configured router sources and passes its provider/model and endpoint pin to the child. A role
+  entry with `autoPick: false` keeps its ref literal; a pinned `model:` stays literal unless the agent
+  sets `autoPick: true`.
+- Children load the router extension so a route source's provider resolves and an endpoint pin
+  applies. RPC mode does not run the router's startup pick.
+- Resolution happens in the parent. A failed or empty route load falls back to the literal target; on
+  a retryable failure, an auto-picked target is re-resolved with the failed route excluded. Result
+  and live headers name the selected host, pin and source.
 
 ## Background runs
 

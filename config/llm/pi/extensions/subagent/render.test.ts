@@ -390,6 +390,29 @@ describe("renderResult", () => {
     expect(text).toContain("(user) · openrouter/deepseek/deepseek-v4.1-flash:high");
   });
 
+  test("names the model, level, host, pin and source in the result header when routed", () => {
+    const details: SubagentDetails = {
+      mode: "single",
+      agentScope: "user",
+      results: [
+        makeSingleResult({
+          model: "gateway/acme/model-a",
+          thinking: "high",
+          route: { source: "gateway", provider: "Acme Host", pin: "acme/fp8" },
+        }),
+      ],
+    };
+    const text = renderResult(
+      { content: [{ type: "text", text: "done" }], details },
+      { expanded: false, isPartial: false },
+      theme,
+      {},
+    )
+      .render(120)
+      .join("\n");
+    expect(text).toContain("(user) · gateway/acme/model-a:high · Acme Host, pin acme/fp8, via gateway");
+  });
+
   test("the model ref appears once, not on both the header and the usage line", () => {
     const details: SubagentDetails = {
       mode: "single",
@@ -424,6 +447,30 @@ describe("renderResult", () => {
       .join("\n");
     expect(text).toContain("⏳ **researcher** (user) · openrouter/x/y:off");
     expect(text).toContain("working");
+  });
+
+  test("the live header shows the selected route", () => {
+    const details: SubagentDetails = {
+      mode: "single",
+      agentScope: "user",
+      results: [],
+      live: {
+        agent: "researcher",
+        source: "user",
+        model: "gateway/acme/model-a",
+        thinking: "high",
+        route: { source: "session", provider: "", pin: "acme/fp8" },
+      },
+    };
+    const text = renderResult(
+      { content: [{ type: "text", text: "working" }], details },
+      { expanded: false, isPartial: true },
+      theme,
+      {},
+    )
+      .render(120)
+      .join("\n");
+    expect(text).toContain("⏳ **researcher** (user) · gateway/acme/model-a:high · pin acme/fp8, via session");
   });
 
   test("the live header omits the target when the child runs pi's own default model", () => {

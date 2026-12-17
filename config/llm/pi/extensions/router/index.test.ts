@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionFactory, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import { encodeRoutePinEnv, ROUTER_PIN_ENV } from "../shared/route-pin";
 import { createHarness, type Harness, type HarnessAnswers, plain } from "../shared/testing/session-harness";
 import routerExtension from "./index";
 import { PIN_ENTRY_TYPE, type Pin, pinEntryData } from "./sources/openrouter";
@@ -66,6 +67,7 @@ afterEach(async () => {
   if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
   cacheDir = "";
   delete process.env.OR_CATALOG_CACHE_DIR;
+  delete process.env[ROUTER_PIN_ENV];
 });
 
 function setupCache(): void {
@@ -189,7 +191,8 @@ test("a branch pin is restored, applied to requests, noticed on refusal and refl
   expect(plain(session.ui?.status("router-pin"))).toBe("pin acme/fp8/priority");
 });
 
-test("a clear entry in the branch beats an earlier pin on reload", async () => {
+test("a clear entry in the branch beats an earlier pin and the env pin on reload", async () => {
+  process.env[ROUTER_PIN_ENV] = encodeRoutePinEnv(pin);
   const session = await start();
   await selectGatewayModel(session);
   session.session.sessionManager.appendCustomEntry(PIN_ENTRY_TYPE, pinEntryData(pin));
@@ -199,6 +202,24 @@ test("a clear entry in the branch beats an earlier pin on reload", async () => {
 
   await session.run("hello");
   expect(session.payloads[0]).not.toMatchObject({ provider: { only: [pin.endpoint] } });
+});
+
+test("a pin in the child environment applies when the branch has none, and the branch wins on reload", async () => {
+  process.env[ROUTER_PIN_ENV] = encodeRoutePinEnv(pin);
+  const session = await start();
+  await selectGatewayModel(session);
+  expect(plain(session.ui?.status("router-pin"))).toBe("pin acme/fp8/priority");
+  await session.run("hello");
+  expect(session.payloads[0]).toMatchObject({
+    provider: { only: [pin.endpoint], allow_fallbacks: false, require_parameters: true },
+  });
+
+  const branchPin = { model: gatewayModel.id, endpoint: "beta/fp8" };
+  session.session.sessionManager.appendCustomEntry(PIN_ENTRY_TYPE, pinEntryData(branchPin));
+  await session.session.reload();
+  expect(plain(session.ui?.status("router-pin"))).toBe("pin beta/fp8");
+  await session.run("again");
+  expect(session.payloads[1]).toMatchObject({ provider: { only: ["beta/fp8"] } });
 });
 
 test("catalog warnings reach the command notifications", async () => {

@@ -61,12 +61,20 @@ export interface ModelEntry {
   thinking?: ThinkingLevel;
   /** Max attempts per call (for retry with filtering). Default: 1 */
   maxAttempts?: number;
+  /** Route auto-pick override: true resolves a route, false keeps the ref literal,
+   * unset uses the router's subagent default. Non-booleans read as unset. */
+  autoPick?: boolean;
   /**
    * Extra params merged into the API request body via onPayload.
    * Used for provider-specific options like thinking_budget, chat_template_kwargs, etc.
    * Example: { "chat_template_kwargs": { "enable_thinking": false } }
    */
   requestParams?: Record<string, unknown>;
+}
+
+/** True or false only; a hand-edited malformed value reads as unset. */
+export function parseAutoPick(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
 }
 
 export interface RoleConfig {

@@ -9,50 +9,17 @@
  */
 
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { zdrState } from "../shared/model-tags";
-import { type Route, rankRoutes, routeReference } from "../shared/route-catalog";
+import { type Route, routeReference } from "../shared/route-catalog";
+import { bestRouteForModel } from "../shared/route-select";
 import type { MixShares } from "../shared/session-workload";
+
+export { bestRouteForModel, routesForModel, standardTier } from "../shared/route-select";
 
 /** Why pi started the session. */
 export type StartReason = "startup" | "reload" | "new" | "resume" | "fork";
 
 export function shouldPickOnStart(reason: StartReason): boolean {
   return reason === "startup" || reason === "new";
-}
-
-/**
- * Routes serving the same checkpoint as `modelId`. A route id is itself a model
- * id in pi, a source may name the checkpoint bare, and a router may prefix it
- * with a vendor segment, so all three shapes match.
- */
-export function routesForModel(routes: readonly Route[], modelId: string): Route[] {
-  return routes.filter(
-    (route) => route.id === modelId || route.model === modelId || modelId.endsWith(`/${route.model}`),
-  );
-}
-
-/** The rows the picker shows without `Ctrl+T`: a flex or batch price is not the
- * same service as the standard one, so it must not become the session default. */
-export function standardTier(routes: readonly Route[]): Route[] {
-  return routes.filter((route) => route.tier === undefined);
-}
-
-/** Routes an automatic pick may land on. A route with recorded handling must be
- * clean on every axis; an endpoint-pinned route must be ZDR-eligible and not use
- * Safety Retention, the same split as `zdr` vs `zdr-safety`. An automatic pick
- * never lands on anything else: reaching such a host is a person's decision. */
-function zdrRoutes(routes: readonly Route[]): Route[] {
-  return routes.filter(
-    (route) =>
-      route.up !== false &&
-      (route.pin === undefined
-        ? zdrState(route.handling) === "clean"
-        : route.zdrEligible === true && route.safetyRetention !== true),
-  );
-}
-
-export function bestRouteForModel(routes: readonly Route[], modelId: string, shares?: MixShares): Route | undefined {
-  return rankRoutes(zdrRoutes(standardTier(routesForModel(routes, modelId))), undefined, shares)[0]?.route;
 }
 
 export interface StartupPick {

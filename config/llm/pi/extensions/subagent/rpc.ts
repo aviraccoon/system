@@ -12,17 +12,45 @@ import * as path from "node:path";
 import type { Message } from "@earendil-works/pi-ai";
 import { type ExtensionContext, type ThemeColor, withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { createDebugLogger } from "../shared/debug";
-import { loadConfig, parseRef, resolveRoleChain, type ThinkingLevel } from "../shared/model-roles";
-import { BASH_SANDBOX_ENV, SANDBOX_COMMAND_ENV } from "../shared/sandbox";
+import { loadConfig, parseAutoPick, parseRef, resolveRoleChain, type ThinkingLevel } from "../shared/model-roles";
+import { SANDBOX_COMMAND_ENV } from "../shared/sandbox";
 import type { AgentConfig, AgentSource } from "./agents";
+import { targetRouteKey } from "./auto-pick";
+import { prepareAttemptTargets, retryAttemptTarget } from "./auto-pick-io";
 import { type AttemptOutcome, attemptPlan, isRetryable, MAX_ATTEMPTS } from "./retry";
-import { type AgentTargets, type AttemptTarget, DEFAULT_SUBAGENT_ROLE, planAgentTargets, targetArgs } from "./target";
+import { childEnvironment, childExtensionNames, extensionArgs, spawnOptions } from "./spawn";
+import {
+  type AgentTargets,
+  type AttemptRoute,
+  type AttemptTarget,
+  type ChainEntry,
+  DEFAULT_SUBAGENT_ROLE,
+  planAgentTargets,
+  targetArgs,
+} from "./target";
 import { type NudgeState, steerNudge, taskWithBudget } from "./turn-budget";
 
 const SUBAGENT_SESSION_DIR = path.join(os.homedir(), ".pi", "agent", "subagent-sessions");
 const debugLog = createDebugLogger("subagent");
 
 // ── Subagent execution ──
+
+export function resolvedChainEntries(
+  resolved: ReadonlyArray<{
+    model: { provider: string; id: string };
+    thinking?: ThinkingLevel;
+    entry?: { autoPick?: unknown };
+  }>,
+): ChainEntry[] {
+  return resolved.map((item) => {
+    const autoPick = parseAutoPick(item.entry?.autoPick);
+    return {
+      ref: `${item.model.provider}/${item.model.id}`,
+      thinking: item.thinking,
+      ...(autoPick !== undefined ? { autoPick } : {}),
+    };
+  });
+}
 
 /**
  * Resolve an agent's model targets, in fallback order: a pinned `model` needs no
@@ -51,11 +79,8 @@ export async function resolveAgentTargets(agent: AgentConfig, ctx: ExtensionCont
     return planAgentTargets(agent, []);
   }
 
-  const chain = (await resolveRoleChain(agent.role ?? DEFAULT_SUBAGENT_ROLE, ctx.modelRegistry, MAX_ATTEMPTS)).map(
-    (resolved) => ({
-      ref: `${resolved.model.provider}/${resolved.model.id}`,
-      thinking: resolved.thinking,
-    }),
+  const chain = resolvedChainEntries(
+    await resolveRoleChain(agent.role ?? DEFAULT_SUBAGENT_ROLE, ctx.modelRegistry, MAX_ATTEMPTS),
   );
   return planAgentTargets(agent, chain);
 }
@@ -112,6 +137,8 @@ export interface SingleResult {
   model?: string; // resolved model ref
   /** Thinking level passed to the child; unset when pi's own default applies. */
   thinking?: ThinkingLevel;
+  /** Route selected by auto-pick or inherited from the parent session. */
+  route?: AttemptRoute;
   stopReason?: string;
   errorMessage?: string;
   /** Models tried before this result returned (1 = no retry). */
@@ -146,6 +173,43 @@ export interface LiveTarget {
   model?: string;
   role?: string;
   thinking?: ThinkingLevel;
+  route?: AttemptRoute;
+}
+
+export function initialAttemptResult(input: {
+  agent: string;
+  source: AgentSource;
+  task: string;
+  role?: string;
+  model?: string;
+  target?: AttemptTarget;
+  step?: number;
+}): SingleResult {
+  return {
+    agent: input.agent,
+    agentSource: input.source,
+    task: input.task,
+    exitCode: 0,
+    messages: [],
+    stderr: "",
+    usage: emptyUsage(),
+    userInputs: [],
+    role: input.role,
+    model: input.model,
+    thinking: input.target?.thinking,
+    route: input.target?.route,
+    step: input.step,
+  };
+}
+
+export function liveTargetFor(
+  agentName: string,
+  source: AgentSource,
+  role: string | undefined,
+  model: string | undefined,
+  target?: AttemptTarget,
+): LiveTarget {
+  return { agent: agentName, source, role, model, thinking: target?.thinking, route: target?.route };
 }
 
 export function formatTokens(count: number): string {
@@ -465,6 +529,83 @@ export function writeRpcCommand(proc: ReturnType<typeof spawn>, cmd: RpcCommand)
   stdin.write(`${JSON.stringify(cmd)}\n`);
 }
 
+export interface AttemptPlanRunDeps {
+  runAttempt: (target?: AttemptTarget) => Promise<SingleResult>;
+  retryTarget?: typeof retryAttemptTarget;
+  routeKey?: typeof targetRouteKey;
+  onRetry?: (event: { failed: string | null; next: string | null; stopReason?: string }) => void;
+}
+
+export async function runPlannedAttempts(
+  plan: readonly AttemptTarget[],
+  initialTargets: readonly AttemptTarget[],
+  ctx: ExtensionContext,
+  deps: AttemptPlanRunDeps,
+): Promise<SingleResult | undefined> {
+  const failedRoutes = new Set<string>();
+  const retryTarget = deps.retryTarget ?? retryAttemptTarget;
+  const routeKey = deps.routeKey ?? targetRouteKey;
+  let result: SingleResult | undefined;
+  for (const [i, rawTarget] of plan.entries()) {
+    let target = initialTargets[i];
+    if (i > 0) {
+      target = await retryTarget(rawTarget, target, failedRoutes, ctx);
+    }
+    result = await deps.runAttempt(target);
+    result.attempts = i + 1;
+    if (!isRetryable(attemptOutcome(result))) {
+      break;
+    }
+    const failedRoute = target ? routeKey(target) : undefined;
+    if (failedRoute) failedRoutes.add(failedRoute);
+    deps.onRetry?.({ failed: target?.ref ?? null, next: plan[i + 1]?.ref ?? null, stopReason: result.stopReason });
+  }
+  return result;
+}
+
+export interface AttemptSpecInput {
+  agent: AgentConfig;
+  agentName: string;
+  task: string;
+  target?: AttemptTarget;
+  role?: string;
+  model?: string;
+  defaultCwd: string;
+  step?: number;
+  agentExtDir?: string;
+  parentEnv?: NodeJS.ProcessEnv;
+}
+
+export interface AttemptSpec {
+  args: string[];
+  env: Record<string, string | undefined>;
+  result: SingleResult;
+  live: LiveTarget;
+}
+
+export function attemptSpec(input: AttemptSpecInput): AttemptSpec {
+  const args = ["--mode", "rpc", "--session-dir", SUBAGENT_SESSION_DIR];
+  if (input.target) args.push(...targetArgs(input.target));
+  if (input.agent.tools && input.agent.tools.length > 0) args.push("--tools", input.agent.tools.join(","));
+  args.push("--no-extensions");
+  const agentExtDir = input.agentExtDir ?? path.join(os.homedir(), ".pi", "agent", "extensions");
+  args.push(...extensionArgs(childExtensionNames(input.agent.extensions), agentExtDir, input.defaultCwd));
+  return {
+    args,
+    env: childEnvironment(input.parentEnv ?? process.env, input.target),
+    result: initialAttemptResult({
+      agent: input.agentName,
+      source: input.agent.source,
+      task: input.task,
+      role: input.role,
+      model: input.model,
+      target: input.target,
+      step: input.step,
+    }),
+    live: liveTargetFor(input.agentName, input.agent.source, input.role, input.model, input.target),
+  };
+}
+
 /**
  * Run a subagent, retrying provider failures across the agent's role chain.
  * Up to MAX_ATTEMPTS models are tried — the chain's next entries, padded with
@@ -492,6 +633,7 @@ export async function runSingleAgent(
   // retry's level is the level of the model that attempt actually runs.
   const resolved: AgentTargets = agent ? await resolveAgentTargets(agent, ctx) : { targets: [] };
   const plan = attemptPlan(resolved.targets);
+  const initialTargets = plan.length > 0 ? await prepareAttemptTargets(plan, ctx) : [];
 
   // Handles are per attempt: drop the previous registration before the next
   // one, or the active-handle list keeps a dead child per retry.
@@ -531,20 +673,10 @@ export async function runSingleAgent(
     return only;
   }
 
-  let result: SingleResult | undefined;
-  for (const [i, target] of plan.entries()) {
-    result = await runAttempt(target);
-    result.attempts = i + 1;
-    if (!isRetryable(attemptOutcome(result))) {
-      break;
-    }
-    debugLog("retry", 0, {
-      agent: agentName,
-      failed: target.ref,
-      next: plan[i + 1]?.ref ?? null,
-      stopReason: result.stopReason,
-    });
-  }
+  const result = await runPlannedAttempts(plan, initialTargets, ctx, {
+    runAttempt,
+    onRetry: ({ failed, next, stopReason }) => debugLog("retry", 0, { agent: agentName, failed, next, stopReason }),
+  });
   cleanupHandle?.();
   return result as SingleResult;
 }
@@ -641,79 +773,13 @@ async function runSingleAgentAttempt(
     fs.mkdirSync(SUBAGENT_SESSION_DIR, { recursive: true });
   } catch {}
 
-  // RPC mode: bidirectional JSONL over stdin/stdout
-  const args: string[] = ["--mode", "rpc", "--session-dir", SUBAGENT_SESSION_DIR];
-  // The level rides each attempt: a chain entry's own level, or the agent's override.
-  if (target) args.push(...targetArgs(target));
-
-  // Tool allowlist (built-in tools)
-  if (agent.tools && agent.tools.length > 0) {
-    args.push("--tools", agent.tools.join(","));
-  }
-
-  // Extension loading: --no-extensions disables auto-discovery, then load
-  // only the extensions we explicitly select.
-  //
-  // Default extensions for all subagents:
-  //   agents-loader — provides AGENTS.local.md context, lightweight
-  //   permission-gate — gates tool calls, starting in the mode saved under
-  //                     ~/.pi/agent/state/permission-gate.json. RPC mode gives it
-  //                     a UI context, so its confirms are relayed to the parent
-  //                     and resolve to a refusal when the parent has no UI.
-  //                     Useful as a safety net even without a terminal.
-  //
-  // Agent-specific extensions come from the `extensions` frontmatter field.
-  args.push("--no-extensions");
-
-  const defaultSubagentExtensions = ["agents-loader", "permission-gate"];
-  const agentExtensions = agent.extensions ?? [];
-  const allExtensions = [...new Set([...defaultSubagentExtensions, ...agentExtensions])];
-
-  // Resolve extension names: check ~/.pi/agent/extensions/<name>/ first,
-  // then treat as relative/absolute path
-  const agentExtDir = path.join(os.homedir(), ".pi", "agent", "extensions");
-  for (const ext of allExtensions) {
-    let resolved: string | null = null;
-    if (path.isAbsolute(ext)) {
-      resolved = ext;
-    } else {
-      const asName = path.join(agentExtDir, ext);
-      if (fs.existsSync(asName)) {
-        resolved = asName;
-      } else if (fs.existsSync(`${asName}.ts`)) {
-        resolved = `${asName}.ts`;
-      } else {
-        const asDir = path.join(agentExtDir, ext, "index.ts");
-        if (fs.existsSync(asDir)) {
-          resolved = path.join(agentExtDir, ext);
-        }
-      }
-      if (!resolved) {
-        resolved = path.join(defaultCwd, ext);
-      }
-    }
-    if (fs.existsSync(resolved)) {
-      args.push("--extension", resolved);
-    }
-  }
+  const spec = attemptSpec({ agent, agentName, task, target, role, model, defaultCwd, step });
+  const args = spec.args;
 
   let tmpPromptDir: string | null = null;
   let tmpPromptPath: string | null = null;
 
-  const currentResult: SingleResult = {
-    agent: agentName,
-    agentSource: agent.source,
-    task,
-    exitCode: 0,
-    messages: [],
-    stderr: "",
-    usage: emptyUsage(),
-    userInputs: [],
-    role,
-    model,
-    thinking: target?.thinking,
-    step,
-  };
+  const currentResult: SingleResult = spec.result;
 
   // A missing cwd fails node's spawn with ENOENT that names the command, not the
   // directory — fail here instead, naming the actual problem.
@@ -792,7 +858,7 @@ async function runSingleAgentAttempt(
         // are unaffected).
         details: {
           ...makeDetails([]),
-          live: { agent: agentName, source: agent.source, role, model, thinking: target?.thinking },
+          live: spec.live,
         },
       });
       // Footer status: guaranteed to render live in TUI
@@ -834,21 +900,9 @@ async function runSingleAgentAttempt(
       args.push("--append-system-prompt", tmpPromptPath);
     }
 
-    // A sandbox marker inherited from the parent must not survive into a child that
-    // did not ask for a sandbox: the child's gate would skip confirming its own,
-    // unconfined shell. Children run with --no-extensions, so one that does not
-    // declare sandbox-bash never clears the marker itself.
-    const childEnv: Record<string, string | undefined> = { ...process.env, PI_SUBAGENT: "1" };
-    delete childEnv[BASH_SANDBOX_ENV];
-
     const exitCode = await new Promise<number>((resolve) => {
       const invocation = getPiInvocation(args);
-      const proc = spawn(invocation.command, invocation.args, {
-        cwd: effectiveCwd,
-        shell: false,
-        stdio: ["pipe", "pipe", "pipe"], // stdin for steering commands
-        env: childEnv,
-      });
+      const proc = spawn(invocation.command, invocation.args, spawnOptions(effectiveCwd, spec.env));
       debugLog("spawn", 0, {
         agent: agentName,
         model: model ?? null,

@@ -494,6 +494,7 @@ in
         # Default for subagents that declare neither `role` nor `model` (rpc.ts's
         # DEFAULT_SUBAGENT_ROLE). A fallback chain like any other role, so /sidecar-models
         # edits it; a consumer project cannot rely on it, which is what `model:` is for.
+        # Subagent targets route-auto-pick by default; `autoPick = false` on an entry keeps it literal.
         # Two entries on purpose: the retry plan is [m0, m0, m1] under MAX_ATTEMPTS, so a
         # third model is never attempted — a local fallback belongs in slot 1.
         subagent = {

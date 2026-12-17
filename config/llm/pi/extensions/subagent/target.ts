@@ -17,17 +17,31 @@
  * chain entry with no level means `off` (the rule `sidecarComplete` applies too).
  */
 
-import { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel } from "../shared/model-roles";
+import { isThinkingLevel, parseAutoPick, THINKING_LEVELS, type ThinkingLevel } from "../shared/model-roles";
+import type { RoutePin } from "../shared/route-pin";
 
 /** Role an agent falls back to when it declares neither `role:` nor `model:`. It is a
  * normal entry in roles.json, so /sidecar-models edits its chain and levels. */
 export const DEFAULT_SUBAGENT_ROLE = "subagent";
+
+/** A route chosen by auto-pick, kept so headers can name the host. */
+export interface AttemptRoute {
+  source: string;
+  provider: string;
+  pin?: string;
+}
 
 /** One attempt's model and thinking level. */
 export interface AttemptTarget {
   ref: string;
   /** Omitted when nothing pins a level: the child then uses pi's own default. */
   thinking?: ThinkingLevel;
+  /** undefined uses the router's subagent auto-pick default; explicit values win. */
+  autoPick?: boolean;
+  /** Endpoint pin passed to the child router. */
+  pin?: RoutePin;
+  /** Route selected by auto-pick or inherited from the parent session. */
+  route?: AttemptRoute;
 }
 
 /** What an agent resolves to: its fallback targets, the role they came from, and a
@@ -43,6 +57,7 @@ export interface AgentTargets {
 export interface ChainEntry {
   ref: string;
   thinking?: ThinkingLevel;
+  autoPick?: boolean;
 }
 
 /** The child's model flags for one attempt. `--thinking` is passed only with a level, so
@@ -59,6 +74,7 @@ export interface TargetSpec {
   model?: string;
   role?: string;
   thinking?: string;
+  autoPick?: boolean;
 }
 
 export function planAgentTargets(agent: TargetSpec, chain: readonly ChainEntry[]): AgentTargets {
@@ -74,7 +90,7 @@ export function planAgentTargets(agent: TargetSpec, chain: readonly ChainEntry[]
   const thinking: ThinkingLevel | undefined = isThinkingLevel(agent.thinking) ? agent.thinking : undefined;
 
   if (agent.model) {
-    return { targets: [{ ref: agent.model, thinking }] };
+    return { targets: [{ ref: agent.model, thinking, autoPick: parseAutoPick(agent.autoPick) ?? false }] };
   }
 
   const role = agent.role ?? DEFAULT_SUBAGENT_ROLE;
@@ -93,6 +109,11 @@ export function planAgentTargets(agent: TargetSpec, chain: readonly ChainEntry[]
 
   return {
     role,
-    targets: chain.map((entry) => ({ ref: entry.ref, thinking: thinking ?? entry.thinking })),
+    targets: chain.map((entry) => {
+      const autoPick = parseAutoPick(entry.autoPick);
+      const target: AttemptTarget = { ref: entry.ref, thinking: thinking ?? entry.thinking };
+      if (autoPick !== undefined) target.autoPick = autoPick;
+      return target;
+    }),
   };
 }

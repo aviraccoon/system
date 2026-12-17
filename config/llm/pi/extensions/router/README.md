@@ -81,6 +81,12 @@ a model. The pin is scoped to one model and stays stored while another model is
 active; the footer shows `pin <endpoint tag>` only when the pinned model is
 current.
 
+## Subagent dispatch
+
+Subagent targets can resolve through route auto-pick (`subagentAutoPick` in
+`~/.pi/agent/state/router.json`, default on) and run with a dispatched endpoint
+pin; see [`../subagent/README.md`](../subagent/README.md).
+
 ## Ordering
 
 Price is a million tokens at this machine's own mix from the pi session files,
@@ -99,8 +105,8 @@ route.
 - A model that asserts ZDR refuses a non-ZDR endpoint. Safety-retention rows can
   be picked by hand but are not auto-picked. A provider data-policy refusal
   raises a warning naming the pin; clear it with the `clear pin` row.
-- The pin belongs to one model and is stored in the session; a child pi process
-  starts unpinned.
+- The pin belongs to one model and is stored in the session; a router-loaded
+  child inherits a pin for a matching model.
 - Catalogues are cached snapshots; `Ctrl+R` refetches. Throughput windows differ
   by source and are labelled on each row.
 - The mouse wheel works only in fullscreen mode.

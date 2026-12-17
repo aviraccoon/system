@@ -11,15 +11,20 @@ import {
   failedRunMessage,
   failureReason,
   finalAnswerText,
+  initialAttemptResult,
+  liveTargetFor,
   mergeAttemptMessages,
   parallelFailureOutput,
   resolveAgentTargets,
+  resolvedChainEntries,
   resultFailed,
+  runPlannedAttempts,
   type SingleResult,
   streamErrorSuffix,
   withChainWarnings,
   withStreamWarning,
 } from "./rpc";
+import type { AttemptTarget } from "./target";
 
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 };
 
@@ -363,7 +368,7 @@ describe("resolveAgentTargets", () => {
   test("a catalogued, authenticated pinned model becomes the single target", async () => {
     const result = await resolveAgentTargets(pinned("openrouter/x/y", "high"), ctx({}));
     expect(result.error).toBeUndefined();
-    expect(result.targets).toEqual([{ ref: "openrouter/x/y", thinking: "high" }]);
+    expect(result.targets).toEqual([{ ref: "openrouter/x/y", thinking: "high", autoPick: false }]);
   });
 
   test("a ref the catalog does not carry is a config error, not a spawn", async () => {
@@ -382,5 +387,129 @@ describe("resolveAgentTargets", () => {
     const result = await resolveAgentTargets(pinned("openrouter/x/y"), ctx({ authed: false }));
     expect(result.targets).toEqual([]);
     expect(result.error).toContain('provider "openrouter" has no credentials');
+  });
+});
+
+describe("resolvedChainEntries", () => {
+  test("carries each resolved model's thinking and per-entry autoPick override", () => {
+    expect(
+      resolvedChainEntries([
+        { model: { provider: "local", id: "one" }, thinking: "high", entry: { autoPick: false } },
+        { model: { provider: "local", id: "two" }, thinking: "off" },
+        { model: { provider: "local", id: "three" }, thinking: "low", entry: { autoPick: true } },
+      ]),
+    ).toEqual([
+      { ref: "local/one", thinking: "high", autoPick: false },
+      { ref: "local/two", thinking: "off" },
+      { ref: "local/three", thinking: "low", autoPick: true },
+    ]);
+  });
+
+  test("a malformed stored autoPick reads as unset", () => {
+    expect(
+      resolvedChainEntries([
+        { model: { provider: "local", id: "str" }, entry: { autoPick: "false" } },
+        { model: { provider: "local", id: "num" }, entry: { autoPick: 1 } },
+        { model: { provider: "local", id: "nil" }, entry: { autoPick: null } },
+      ]),
+    ).toEqual([
+      { ref: "local/str", thinking: undefined },
+      { ref: "local/num", thinking: undefined },
+      { ref: "local/nil", thinking: undefined },
+    ]);
+  });
+});
+
+describe("attempt result and live target", () => {
+  const target: AttemptTarget = {
+    ref: "gateway/acme/model-a",
+    thinking: "high",
+    route: { source: "gateway", provider: "Acme Host", pin: "acme/fp8" },
+  };
+
+  test("initial result and live target carry the resolved route", () => {
+    expect(
+      initialAttemptResult({
+        agent: "researcher",
+        source: "user",
+        task: "t",
+        role: "subagent",
+        model: target.ref,
+        target,
+        step: 2,
+      }),
+    ).toMatchObject({ role: "subagent", model: target.ref, thinking: "high", route: target.route, step: 2 });
+    expect(liveTargetFor("researcher", "user", "subagent", target.ref, target)).toEqual({
+      agent: "researcher",
+      source: "user",
+      role: "subagent",
+      model: target.ref,
+      thinking: "high",
+      route: target.route,
+    });
+  });
+});
+
+describe("runPlannedAttempts", () => {
+  const failed = () => result({ stopReason: "error", exitCode: 1, messages: [] });
+  const succeeded = () =>
+    result({ stopReason: "stop", exitCode: 0, messages: [assistant({ type: "text", text: "ok" })] });
+  const ctx = {} as ExtensionContext;
+  const routed = (ref: string, provider: string): AttemptTarget => ({
+    ref,
+    route: { source: "gateway", provider },
+  });
+
+  test("adds a failed route key, re-resolves the next attempt with it, and stops on success", async () => {
+    const plan: AttemptTarget[] = [{ ref: "gateway/acme/first" }, { ref: "gateway/acme/first" }];
+    const initial = [routed("gateway/acme/first", "First"), routed("gateway/acme/first", "First")];
+    const seen: Array<AttemptTarget | undefined> = [];
+    const retried: string[][] = [];
+    const events: Array<{ failed: string | null; next: string | null }> = [];
+    const outcome = await runPlannedAttempts(plan, initial, ctx, {
+      runAttempt: async (target) => {
+        seen.push(target);
+        return seen.length === 1 ? failed() : succeeded();
+      },
+      retryTarget: async (_raw, _initial, failedRoutes) => {
+        retried.push([...failedRoutes]);
+        return routed("gateway/acme/second", "Second");
+      },
+      onRetry: (event) => events.push({ failed: event.failed, next: event.next }),
+    });
+    expect(outcome?.attempts).toBe(2);
+    expect(retried).toEqual([["gateway|gateway/acme/first|"]]);
+    expect(seen[1]?.ref).toBe("gateway/acme/second");
+    expect(events).toEqual([{ failed: "gateway/acme/first", next: "gateway/acme/first" }]);
+  });
+
+  test("stops on a non-retryable result without resolving another target", async () => {
+    let retried = false;
+    const outcome = await runPlannedAttempts(
+      [{ ref: "a/one" }, { ref: "a/two" }],
+      [{ ref: "a/one" }, { ref: "a/two" }],
+      ctx,
+      {
+        runAttempt: async () => succeeded(),
+        retryTarget: async () => {
+          retried = true;
+          return { ref: "a/other" };
+        },
+      },
+    );
+    expect(outcome?.attempts).toBe(1);
+    expect(retried).toBe(false);
+  });
+
+  test("a literal failed target adds no failed route key", async () => {
+    const retried: string[][] = [];
+    await runPlannedAttempts([{ ref: "a/one" }, { ref: "a/two" }], [{ ref: "a/one" }, { ref: "a/two" }], ctx, {
+      runAttempt: async (target) => (target?.ref === "a/one" ? failed() : succeeded()),
+      retryTarget: async (_raw, initial, failedRoutes) => {
+        retried.push([...failedRoutes]);
+        return initial ?? { ref: "a/two" };
+      },
+    });
+    expect(retried).toEqual([[]]);
   });
 });

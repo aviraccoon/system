@@ -14,6 +14,7 @@
  * Keybindings (model picker):
  *   Enter: toggle model in/out of chain (a new member goes to #1)
  *   Ctrl+T: cycle thinking level of the selected chain model
+ *   Ctrl+G: cycle route auto-pick (default, on, literal)
  *   Alt+↑↓: reorder within chain
  *   Ctrl+A: add all (or all filtered) to end of chain
  *   Ctrl+X: remove all (or all filtered) from chain
@@ -27,14 +28,18 @@
  */
 
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { fuzzyFilter, getKeybindings, Input, Key, matchesKey, Text } from "@earendil-works/pi-tui";
 import type { ModelEntry } from "../shared/model-roles";
+import { loadState, statePath } from "../shared/router-state";
 import { type AvailableModel, buildRows, type ChainRow, placeInChain } from "./rows";
 import {
+  cycleEntryAutoPick,
+  entryAutoPick,
   entryForAdd,
   entryThinking,
   hasEnableThinkingPin,
@@ -182,6 +187,7 @@ export default function sidecarCommand(pi: ExtensionAPI) {
         ctx.ui.notify("No roles configured in roles.json", "warning");
         return;
       }
+      const subagentAutoPickDefault = loadState(statePath(homedir())).subagentAutoPick;
 
       await ctx.ui.custom((tui, theme, _kb, done) => {
         let screen: Screen = "roles";
@@ -236,6 +242,7 @@ export default function sidecarCommand(pi: ExtensionAPI) {
           const parts = [
             "Enter toggle",
             "^T think",
+            "^G auto",
             "^A add all",
             "^X clear",
             "^P provider",
@@ -306,7 +313,10 @@ export default function sidecarCommand(pi: ExtensionAPI) {
               ? theme.fg(item.available ? "success" : "dim", ` #${item.position} ${item.available ? "✓" : "✗"}`)
               : theme.fg("dim", " ✗");
             const thinking = item.inChain ? ` ${renderThinking(chainEntry(item.ref))}` : "";
-            lines.push(`${prefix}${modelText}${providerBadge}${status}${thinking}`);
+            const auto = item.inChain ? entryAutoPick(chainEntry(item.ref)) : undefined;
+            const autoBadge =
+              auto === true ? ` ${theme.fg("accent", "auto")}` : auto === false ? ` ${theme.fg("dim", "literal")}` : "";
+            lines.push(`${prefix}${modelText}${providerBadge}${status}${thinking}${autoBadge}`);
           }
 
           // Scroll indicator
@@ -330,6 +340,14 @@ export default function sidecarCommand(pi: ExtensionAPI) {
                 theme.fg("muted", "  Thinking: ") +
                   renderThinking(entry) +
                   theme.fg("dim", `  (^T cycles: ${supported.join(" › ")})`),
+              );
+              const auto = entryAutoPick(entry);
+              const autoText =
+                auto === undefined ? `default (${subagentAutoPickDefault ? "on" : "off"})` : auto ? "on" : "literal";
+              lines.push(
+                theme.fg("muted", "  Subagent route auto-pick: ") +
+                  autoText +
+                  theme.fg("dim", "  (^G cycles: default › on › literal)"),
               );
               if (hasEnableThinkingPin(entry) && entryThinking(entry) !== "off") {
                 lines.push(
@@ -395,6 +413,20 @@ export default function sidecarCommand(pi: ExtensionAPI) {
           // Adding at the head shifts every other row down, so follow the row that was acted on.
           // A removed ref is a tail row now, and anchoring to it would jump the cursor there.
           if (isInChain(chain, ref)) selectRow(ref);
+          updateHeader();
+          updateFooter();
+          tui.requestRender();
+        }
+
+        function cycleAutoPickSetting() {
+          const item = filteredItems[selectedIndex];
+          if (!item?.inChain) return;
+          const index = chain.findIndex((m) => m.ref === item.ref);
+          if (index === -1) return;
+          const entry = cycleEntryAutoPick(chain[index]);
+          chain[index] = entry;
+          configured.set(item.ref, entry);
+          isDirty = true;
           updateHeader();
           updateFooter();
           tui.requestRender();
@@ -690,6 +722,12 @@ export default function sidecarCommand(pi: ExtensionAPI) {
             // Ctrl+T - Cycle the selected chain member's thinking level
             if (matchesKey(data, Key.ctrl("t"))) {
               cycleThinking();
+              return;
+            }
+
+            // Ctrl+G - Cycle the selected chain member's route auto-pick override
+            if (matchesKey(data, Key.ctrl("g"))) {
+              cycleAutoPickSetting();
               return;
             }
 

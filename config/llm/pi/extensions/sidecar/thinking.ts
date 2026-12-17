@@ -6,7 +6,13 @@
  * `getSupportedThinkingLevels`), since that needs a resolved pi model.
  */
 
-import { isThinkingLevel, type ModelEntry, THINKING_LEVELS, type ThinkingLevel } from "../shared/model-roles";
+import {
+  isThinkingLevel,
+  type ModelEntry,
+  parseAutoPick,
+  THINKING_LEVELS,
+  type ThinkingLevel,
+} from "../shared/model-roles";
 
 // Re-exported so callers of this module do not reach into shared for the vocabulary it works in.
 export { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel };
@@ -68,6 +74,24 @@ export function withoutEnableThinkingPin(entry: ModelEntry): ModelEntry {
     delete next.requestParams;
   }
   return next;
+}
+
+/** Undefined follows the router default. */
+export function entryAutoPick(entry: ModelEntry | undefined): boolean | undefined {
+  return parseAutoPick(entry?.autoPick);
+}
+
+/** Cycle order: default, true, false, then default. */
+export function nextAutoPick(current: boolean | undefined): boolean | undefined {
+  if (current === undefined) return true;
+  if (current === true) return false;
+  return undefined;
+}
+
+export function cycleEntryAutoPick(entry: ModelEntry): ModelEntry {
+  const next = nextAutoPick(entryAutoPick(entry));
+  const { autoPick: _dropped, ...rest } = entry;
+  return next === undefined ? rest : { ...rest, autoPick: next };
 }
 
 /**

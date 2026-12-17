@@ -186,16 +186,26 @@ function usageLine(r: SingleResult, theme: Theme): string {
   return usageStr ? theme.fg("dim", usageStr) : "";
 }
 
+function routeLabel(route: LiveTarget["route"]): string {
+  if (!route) return "";
+  const parts: string[] = [];
+  if (route.provider) parts.push(route.provider);
+  if (route.pin) parts.push(`pin ${route.pin}`);
+  if (route.source) parts.push(`via ${route.source}`);
+  return parts.length > 0 ? ` · ${parts.join(", ")}` : "";
+}
+
 /**
  * What the child runs, for a header: the model ref (or the role name when no ref is
- * resolved) plus its thinking level. An unset level is left out — that is the same
- * absence as a missing `--thinking`, and the child then runs pi's own default.
+ * resolved) plus its thinking level, and the route when one was selected or
+ * inherited. An unset level is left out — that is the same absence as a missing
+ * `--thinking`, and the child then runs pi's own default.
  */
-function targetLabel(target: Pick<LiveTarget, "model" | "role" | "thinking">, theme: Theme): string {
+function targetLabel(target: Pick<LiveTarget, "model" | "role" | "thinking" | "route">, theme: Theme): string {
   const name = target.model ?? (target.role ? `role ${target.role}` : "");
   if (!name) return "";
   const level = target.thinking ? (target.model ? `:${target.thinking}` : ` · ${target.thinking}`) : "";
-  return theme.fg("muted", ` · ${name}${level}`);
+  return theme.fg("muted", ` · ${name}${level}${routeLabel(target.route)}`);
 }
 
 /** A delivered answer whose stream errored at the end: the text is kept and the

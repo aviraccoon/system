@@ -47,6 +47,8 @@ export interface AgentConfig {
    * pinned `model` and no level, the child runs pi's own default. An unknown level
    * is reported as an error rather than passed to the child. */
   thinking?: string;
+  /** Route auto-pick opt-in for a pinned `model`; ignored on a role target. */
+  autoPick?: boolean;
   extensions?: string[];
   systemPrompt: string;
   source: AgentSource;
@@ -171,6 +173,7 @@ export function loadAgentsFromDir(dir: string, source: AgentSource): AgentConfig
     const role = frontmatter.role;
     const model = frontmatter.model;
     const thinking = frontmatter.thinking;
+    const autoPick = frontmatter.autoPick === "true" ? true : frontmatter.autoPick === "false" ? false : undefined;
     const extensions = frontmatter.extensions
       ?.split(",")
       .map((e) => e.trim())
@@ -198,6 +201,7 @@ export function loadAgentsFromDir(dir: string, source: AgentSource): AgentConfig
       role: role || undefined,
       model: model || undefined,
       thinking: thinking || undefined,
+      autoPick,
       extensions: extensions && extensions.length > 0 ? extensions : undefined,
       systemPrompt,
       source,
@@ -383,7 +387,11 @@ export function buildToolDescription(agents: AgentConfig[]): string {
     lines.push("Available agents:");
     for (const a of agents) {
       const target = a.model ? `model: ${a.model}` : a.role ? `role: ${a.role}` : undefined;
-      const meta = [target, a.thinking ? `thinking: ${a.thinking}` : undefined].filter(Boolean);
+      const meta = [
+        target,
+        a.thinking ? `thinking: ${a.thinking}` : undefined,
+        a.model && a.autoPick !== undefined ? `autoPick: ${a.autoPick}` : undefined,
+      ].filter(Boolean);
       const suffix = meta.length > 0 ? `, ${meta.join(", ")}` : "";
       const tools = a.tools ? ` [${a.tools.join(", ")}]` : "";
       lines.push(`- ${a.name}: ${a.description}${tools}${suffix}`);

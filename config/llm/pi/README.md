@@ -39,7 +39,7 @@ Definitions for the `subagent` extension, in `agents/` (deployed to `~/.pi/agent
 | **researcher** | Investigating code, searching, web research -- returns findings |
 | **reviewer** | Reviewing a diff -- or a commit message against one -- for regressions, bugs, test gaps, private content, prose and structure the change adds -- or standalone prose the dispatch names; reports, never edits |
 
-Frontmatter sets the agent's model: `model:` pins a ref (`provider/model-id`, with `thinking:`), `role:` names a chain in `roles.json`, and neither falls back to the `subagent` role. `/subagent-status` shows the effective target per agent.
+Frontmatter sets the agent's model: `model:` pins a ref (`provider/model-id`, with `thinking:`), `role:` names a chain in `roles.json`, and neither falls back to the `subagent` role. `autoPick: true` opts a pinned `model` into router route resolution. `/subagent-status` shows the effective target per agent.
 
 ## Prompt templates
 

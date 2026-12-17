@@ -3,13 +3,13 @@ import {
   activePin,
   applyPin,
   isOpenRouterModel,
+  openrouter,
   PIN_ENTRY_TYPE,
   type Pin,
   parsePinEntryData,
   pinEntryData,
   pinVerdict,
   restorePin,
-  routeProviderId,
   zdrAsserted,
 } from "./openrouter";
 
@@ -146,22 +146,13 @@ describe("pinVerdict", () => {
   });
 });
 
-describe("routeProviderId", () => {
-  const endpointRoute = { source: "gateway", id: "acme/model-a", pin: "acme/fp8" };
-  const gateway = { provider: "acme-gateway", baseUrl: "https://gateway.acme.example/openrouter.ai/v1" };
-
-  test("an endpoint route stays on the current gateway provider when it serves the model", () => {
-    expect(routeProviderId(endpointRoute, gateway, () => true)).toBe("acme-gateway");
-  });
-
-  test("an endpoint route falls back to its source provider when the current provider lacks the model", () => {
-    expect(routeProviderId(endpointRoute, gateway, () => false)).toBe("gateway");
-    expect(routeProviderId(endpointRoute, { provider: "other" }, () => true)).toBe("gateway");
-    expect(routeProviderId(endpointRoute, undefined, () => true)).toBe("gateway");
-  });
-
-  test("a model route keeps its source provider even when the current gateway has that id", () => {
-    expect(routeProviderId({ source: "acme", id: "acme/model-a" }, gateway, () => true)).toBe("acme");
+describe("appliesPinTo", () => {
+  test("the source applies pin routes to gateway providers and rejects others", () => {
+    expect(openrouter.appliesPinTo?.({ provider: "openrouter-acme" })).toBe(true);
+    expect(
+      openrouter.appliesPinTo?.({ provider: "custom", baseUrl: "https://gateway.acme.example/openrouter.ai/v1" }),
+    ).toBe(true);
+    expect(openrouter.appliesPinTo?.({ provider: "local" })).toBe(false);
   });
 });
 

@@ -14,13 +14,21 @@ describe("planAgentTargets", () => {
   test("a pinned model wins over a role and carries its own level", () => {
     const result = planAgentTargets(spec({ model: "omlx/Qwen3.8-27B-4bit", role: "explain", thinking: "low" }), chain);
     expect(result.error).toBeUndefined();
-    expect(result.targets).toEqual([{ ref: "omlx/Qwen3.8-27B-4bit", thinking: "low" }]);
+    expect(result.targets).toEqual([{ ref: "omlx/Qwen3.8-27B-4bit", thinking: "low", autoPick: false }]);
     // A pinned model has no chain, so nothing names a role for the result header.
     expect(result.role).toBeUndefined();
   });
 
   test("a pinned model with no level leaves pi's default in place", () => {
-    expect(planAgentTargets(spec({ model: "openrouter/x/y" }), chain).targets).toEqual([{ ref: "openrouter/x/y" }]);
+    expect(planAgentTargets(spec({ model: "openrouter/x/y" }), chain).targets).toEqual([
+      { ref: "openrouter/x/y", autoPick: false },
+    ]);
+  });
+
+  test("a pinned model can opt into route auto-pick", () => {
+    expect(planAgentTargets(spec({ model: "gateway/x/y", autoPick: true }), chain).targets).toEqual([
+      { ref: "gateway/x/y", autoPick: true },
+    ]);
   });
 
   test("a chain keeps each entry's own level", () => {
@@ -36,6 +44,28 @@ describe("planAgentTargets", () => {
   test("thinking: overrides every attempt of a chain", () => {
     const result = planAgentTargets(spec({ role: "explain", thinking: "max" }), chain);
     expect(result.targets.map((t) => t.thinking)).toEqual(["max", "max"]);
+  });
+
+  test("a chain entry's autoPick reaches its target and a non-boolean reads as unset", () => {
+    const entries = [
+      { ref: "a/one", thinking: "high", autoPick: false },
+      { ref: "a/two", thinking: "high", autoPick: true },
+      { ref: "a/three", thinking: "high" },
+      { ref: "a/four", thinking: "high", autoPick: "false" },
+    ] as unknown as ChainEntry[];
+    expect(planAgentTargets(spec(), entries).targets.map((t) => t.autoPick)).toEqual([
+      false,
+      true,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  test("agent autoPick applies only to a pinned model, not a role chain", () => {
+    const entries: ChainEntry[] = [{ ref: "a/one", thinking: "high", autoPick: false }];
+    expect(planAgentTargets(spec({ role: "explain", autoPick: true }), entries).targets.map((t) => t.autoPick)).toEqual(
+      [false],
+    );
   });
 
   test("no role and no model resolves the default role", () => {

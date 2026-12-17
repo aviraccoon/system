@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { extractText, getSidecarStats, parseRef, resetSidecarStats } from "./model-roles";
+import { extractText, getSidecarStats, parseAutoPick, parseRef, resetSidecarStats } from "./model-roles";
 
 // ── extractText ──
 
@@ -54,6 +54,18 @@ describe("parseRef", () => {
 
   test("returns null for empty string", () => {
     expect(parseRef("")).toBeNull();
+  });
+});
+
+// ── parseAutoPick ──
+
+describe("parseAutoPick", () => {
+  test("reads booleans only and treats every other value as unset", () => {
+    expect(parseAutoPick(true)).toBe(true);
+    expect(parseAutoPick(false)).toBe(false);
+    for (const value of ["true", "false", "yes", 1, 0, null, undefined, {}, []]) {
+      expect(parseAutoPick(value)).toBeUndefined();
+    }
   });
 });
 

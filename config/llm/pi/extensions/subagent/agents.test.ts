@@ -125,6 +125,17 @@ describe("loadAgentsFromDir", () => {
     expect(agents[0].source).toBe("project");
   });
 
+  test("parses an autoPick override and ignores other values", () => {
+    const dir = makeDir("auto-pick");
+    writeAgent(dir, "yes.md", { name: "yes", description: "d", autoPick: "true" }, "body");
+    writeAgent(dir, "no.md", { name: "no", description: "d", autoPick: "false" }, "body");
+    writeAgent(dir, "maybe.md", { name: "maybe", description: "d", autoPick: "sometimes" }, "body");
+    const byName = new Map(loadAgentsFromDir(dir, "user").map((agent) => [agent.name, agent]));
+    expect(byName.get("yes")?.autoPick).toBe(true);
+    expect(byName.get("no")?.autoPick).toBe(false);
+    expect(byName.get("maybe")?.autoPick).toBeUndefined();
+  });
+
   test("labels the notes source", () => {
     const dir = makeDir("notes-source");
     writeAgent(dir, "n.md", { name: "note", description: "d" }, "N");
@@ -423,19 +434,32 @@ describe("buildToolDescription", () => {
     expect(desc).not.toContain("role: explain");
   });
 
-  test("shows a thinking override on a role-based agent", () => {
+  test("shows autoPick only on a pinned-model agent", () => {
     const agents: AgentConfig[] = [
       {
         name: "thinker",
         description: "Reasons",
-        role: "explain",
+        model: "gateway/x/y",
         thinking: "max",
+        autoPick: true,
         systemPrompt: "",
         source: "user",
         filePath: "/fake/thinker.md",
       },
+      {
+        name: "role-only",
+        description: "Uses a role chain",
+        role: "explain",
+        autoPick: true,
+        systemPrompt: "",
+        source: "user",
+        filePath: "/fake/role-only.md",
+      },
     ];
-    expect(buildToolDescription(agents)).toContain(", role: explain, thinking: max");
+    const desc = buildToolDescription(agents);
+    expect(desc).toContain("- thinker: Reasons, model: gateway/x/y, thinking: max, autoPick: true");
+    expect(desc).toContain("- role-only: Uses a role chain, role: explain");
+    expect(desc.split("autoPick:").length - 1).toBe(1);
   });
 
   test("omits tools/role when absent", () => {

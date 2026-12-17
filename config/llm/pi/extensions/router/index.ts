@@ -19,6 +19,15 @@ import { type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth } from "@
 import { dialogKey, indexAfterKey, indexAfterWheel } from "../shared/dialog-keys";
 import type { OrCatalogLog } from "../shared/or-catalog";
 import { type Route, routeReference } from "../shared/route-catalog";
+import {
+  parseRoutePinEnv,
+  pinEntryData,
+  ROUTER_PIN_ENTRY_TYPE,
+  ROUTER_PIN_ENV,
+  type RoutePin,
+  restorePinState,
+} from "../shared/route-pin";
+import { routeProviderFor } from "../shared/route-select";
 import { loadSessionWorkload, workloadShares } from "../shared/session-workload";
 import { shortcutLabel } from "../shared/shortcuts";
 import { type CollectOptions, collectRoutes } from "./command";
@@ -39,12 +48,7 @@ import {
   applyPin,
   dataPolicyRefusalNotice,
   isDataPolicyRefusal,
-  PIN_ENTRY_TYPE,
-  type Pin,
-  pinEntryData,
   pinVerdict,
-  restorePin,
-  routeProviderId,
   zdrAsserted,
 } from "./sources/openrouter";
 import { pickAtStartup } from "./startup";
@@ -67,7 +71,7 @@ const PIN_STATUS_KEY = "router-pin";
 const STARTUP_TIMEOUT_MS = 8_000;
 
 export default function router(pi: ExtensionAPI): void {
-  let pin: Pin | undefined;
+  let pin: RoutePin | undefined;
 
   // Queued during load and applied once the runner has its context, so this is
   // safe before the first event. Models are fetched when the registry asks, not
@@ -88,9 +92,9 @@ export default function router(pi: ExtensionAPI): void {
     ctx.ui.setStatus(PIN_STATUS_KEY, active ? ctx.ui.theme.fg("warning", `pin ${active.endpoint}`) : undefined);
   }
 
-  function writePin(ctx: ExtensionContext, next: Pin | undefined): void {
+  function writePin(ctx: ExtensionContext, next: RoutePin | undefined): void {
     pin = next;
-    pi.appendEntry(PIN_ENTRY_TYPE, pinEntryData(next));
+    pi.appendEntry(ROUTER_PIN_ENTRY_TYPE, pinEntryData(next));
     setPinStatus(ctx);
   }
 
@@ -137,8 +141,11 @@ export default function router(pi: ExtensionAPI): void {
   }
 
   function resolveRouteModel(route: Route, ctx: ExtensionContext) {
-    const provider = routeProviderId(route, ctx.model, (candidate, id) =>
-      Boolean(ctx.modelRegistry.getModelOfType("chat", candidate, id)),
+    const provider = routeProviderFor(
+      route,
+      ctx.model ?? undefined,
+      (candidate, id) => Boolean(ctx.modelRegistry.getModelOfType("chat", candidate, id)),
+      sources,
     );
     return ctx.modelRegistry.getModelOfType("chat", provider, route.id);
   }
@@ -194,7 +201,8 @@ export default function router(pi: ExtensionAPI): void {
   // nothing the catalogue is whatever the cache holds, and when nothing is
   // cached the configured model stays.
   pi.on("session_start", async (event, ctx) => {
-    pin = restorePin(ctx.sessionManager.getBranch());
+    const branchPin = restorePinState(ctx.sessionManager.getBranch());
+    pin = branchPin.found ? branchPin.pin : parseRoutePinEnv(process.env[ROUTER_PIN_ENV]);
     setPinStatus(ctx);
     const current = ctx.model;
     if (!current) return;

@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelEntry } from "../shared/model-roles";
 import {
+  cycleEntryAutoPick,
+  entryAutoPick,
   entryForAdd,
   entryThinking,
   hasEnableThinkingPin,
+  nextAutoPick,
   nextThinking,
   THINKING_LEVELS,
   withoutEnableThinkingPin,
@@ -133,6 +136,32 @@ describe("withoutEnableThinkingPin", () => {
 });
 
 // ── entryForAdd ──
+
+describe("route auto-pick overrides", () => {
+  test("reads only a boolean override", () => {
+    expect(entryAutoPick(undefined)).toBeUndefined();
+    expect(entryAutoPick({ ref: "p/m" })).toBeUndefined();
+    expect(entryAutoPick({ ref: "p/m", autoPick: true })).toBe(true);
+    expect(entryAutoPick({ ref: "p/m", autoPick: false })).toBe(false);
+    expect(entryAutoPick({ ref: "p/m", autoPick: "yes" } as unknown as ModelEntry)).toBeUndefined();
+  });
+
+  test("cycles default to on to literal and back to default", () => {
+    expect(nextAutoPick(undefined)).toBe(true);
+    expect(nextAutoPick(true)).toBe(false);
+    expect(nextAutoPick(false)).toBeUndefined();
+  });
+
+  test("cycling keeps the other entry fields and drops the field at default", () => {
+    const entry: ModelEntry = { ref: "p/m", thinking: "high", autoPick: true };
+    const literal = cycleEntryAutoPick(entry);
+    expect(literal).toEqual({ ref: "p/m", thinking: "high", autoPick: false });
+    const unset = cycleEntryAutoPick(literal);
+    expect(unset).toEqual({ ref: "p/m", thinking: "high" });
+    expect("autoPick" in unset).toBe(false);
+    expect(entry.autoPick).toBe(true);
+  });
+});
 
 describe("entryForAdd", () => {
   test("reuses the configured entry so the level survives a re-add", () => {

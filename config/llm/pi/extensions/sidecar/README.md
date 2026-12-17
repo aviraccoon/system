@@ -24,6 +24,7 @@ Opens a two-screen UI:
 **Model picker** (matches `/scoped-models` conventions):
 - `Enter` — toggle model in/out of chain (adding puts it at #1)
 - `Ctrl+T` — cycle the selected chain model's thinking level
+- `Ctrl+G` — cycle the selected chain model's route auto-pick (default, on, literal)
 - `Alt+↑↓` — reorder within chain
 - `Ctrl+A` — add all (or all filtered) to the end of the chain
 - `Ctrl+X` — remove all (or all filtered) from chain
@@ -57,6 +58,13 @@ Local Qwen/oMLX entries in `roles.json` set `requestParams.chat_template_kwargs.
 false`. `sidecarComplete` merges `requestParams` over the request body, replacing `chat_template_kwargs`
 whole, so that pin disables thinking whatever level is configured. Cycling above `off` drops the pin;
 the detail view warns about one still present.
+
+### Route auto-pick
+
+`Ctrl+G` cycles a chain entry's `autoPick`: default (router state `subagentAutoPick`, on), on, or
+literal. The detail line shows the effective value; chain rows badge explicit overrides (`auto` or
+`literal`). Sidecar model calls ignore the field; subagent resolution is in
+[`../subagent/README.md`](../subagent/README.md).
 
 ## Unavailable chain members
 
