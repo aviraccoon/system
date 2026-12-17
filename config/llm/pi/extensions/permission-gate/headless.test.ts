@@ -149,7 +149,7 @@ async function headless(options: HeadlessOptions, body: (run: Run) => void): Pro
     await harness.run("create the file");
     body({ harness, classifierCalls });
   } finally {
-    harness?.cleanup();
+    await harness?.cleanup();
     restoreEnvironment();
     rmSync(dir, { recursive: true, force: true });
   }

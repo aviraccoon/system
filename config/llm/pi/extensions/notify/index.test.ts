@@ -126,6 +126,6 @@ test("a settle with work in flight says so, and the next one reports the whole s
   } finally {
     capture.restore();
     pushCapture.restore();
-    harness?.cleanup();
+    await harness?.cleanup();
   }
 }, 20_000);

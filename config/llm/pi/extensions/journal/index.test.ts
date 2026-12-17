@@ -13,10 +13,10 @@ import journalExtension from "./index";
 /** The harness's default cwd is `<root>/cwd`, so the project resolves as `cwd`. */
 const PROJECT = "cwd";
 
-const restores: Array<() => void> = [];
+const restores: Array<() => void | Promise<void>> = [];
 
-afterEach(() => {
-  for (const restore of restores.splice(0).reverse()) restore();
+afterEach(async () => {
+  for (const restore of restores.splice(0).reverse()) await restore();
 });
 
 interface Fixture {

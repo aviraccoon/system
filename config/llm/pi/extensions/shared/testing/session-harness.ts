@@ -185,8 +185,11 @@ export interface Harness {
     match: (event: AgentSessionEvent) => boolean,
     options?: { timeoutMs?: number; description?: string; includePast?: boolean },
   ): Promise<AgentSessionEvent>;
-  /** Dispose the session and delete the temp root. */
-  cleanup(): void;
+  /**
+   * Abort, emit `session_shutdown`, dispose the session, settle credential writes, and delete the
+   * temp root. Idempotent.
+   */
+  cleanup(): Promise<void>;
 }
 
 let toolCallIdCounter = 0;
@@ -380,6 +383,7 @@ function createUI(
 
 export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
   let root: string | undefined;
+  let cleanupPromise: Promise<void> | undefined;
   /** Undoes the agent-dir override, once it has been applied. */
   let restoreAgentDir: (() => void) | undefined;
   const removeRoot = () => {
@@ -565,10 +569,25 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
           waiters.push({ match, resolve, timer });
         }),
       cleanup: () => {
-        unsubscribe();
-        session.dispose();
-        restoreAgentDir?.();
-        removeRoot();
+        cleanupPromise ??= (async () => {
+          unsubscribe();
+          try {
+            await session.abort();
+            await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+          } finally {
+            try {
+              session.dispose();
+              await modelRuntime.settleCredentialWrites();
+            } finally {
+              restoreAgentDir?.();
+              removeRoot();
+            }
+          }
+        })().catch((error) => {
+          cleanupPromise = undefined;
+          throw error;
+        });
+        return cleanupPromise;
       },
     };
 

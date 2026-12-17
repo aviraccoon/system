@@ -153,7 +153,7 @@ test(
       // Await a run left in flight so a timeout above does not surface its rejection as an unhandled
       // error beside the real failure; the primary error still propagates from the try.
       await run?.catch(() => {});
-      harness?.cleanup();
+      await harness?.cleanup();
       rmSync(dir, { recursive: true, force: true });
       restoreEnv();
     }
@@ -202,7 +202,7 @@ test(
       // The job's exit released the marker, so the next notification reports a finished run.
       expect(listPending(session)).toEqual([]);
     } finally {
-      harness?.cleanup();
+      await harness?.cleanup();
       rmSync(dir, { recursive: true, force: true });
       restoreEnv();
     }

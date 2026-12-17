@@ -36,8 +36,7 @@ async function runSession(
     harness = await createHarness({ tools, extensions: [webTools, sandboxBash], responses });
     await body(harness);
   } finally {
-    if (harness) await harness.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-    harness?.cleanup();
+    await harness?.cleanup();
     if (savedSubagent === undefined) delete process.env.PI_SUBAGENT;
     else process.env.PI_SUBAGENT = savedSubagent;
     if (savedMarker === undefined) delete process.env[BASH_SANDBOX_ENV];

@@ -8,14 +8,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { type ExtensionAPI, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createHarness, HARNESS_ROOT_PREFIX, type Harness, plain } from "./session-harness";
 
 let harness: Harness | undefined;
 
-afterEach(() => {
-  harness?.cleanup();
+afterEach(async () => {
+  await harness?.cleanup();
   harness = undefined;
 });
 
@@ -411,7 +411,7 @@ describe("isolation", () => {
       const current = harness;
       await current.run("hello");
 
-      current.cleanup();
+      await current.cleanup();
       harness = undefined;
       snapshots.push({ where: "after cleanup", env: envSnapshot() });
 
@@ -474,8 +474,95 @@ describe("isolation", () => {
   test("cleanup can be called twice", async () => {
     harness = await createHarness({ responses: ["ok"] });
     const current = harness;
-    current.cleanup();
-    current.cleanup();
+    await Promise.all([current.cleanup(), current.cleanup()]);
+    expect(existsSync(current.root)).toBe(false);
+  });
+
+  test("cleanup restores the environment and removes the root when abort rejects", async () => {
+    const before = process.env[AGENT_DIR_ENV];
+    harness = await createHarness({ responses: ["ok"] });
+    const current = harness;
+    const abort = current.session.abort;
+    Object.defineProperty(current.session, "abort", {
+      configurable: true,
+      value: async () => {
+        throw new Error("abort failed");
+      },
+    });
+    try {
+      const failure = await current.cleanup().then(
+        () => undefined,
+        (error: Error) => error,
+      );
+      expect(failure?.message).toBe("abort failed");
+      expect(process.env[AGENT_DIR_ENV]).toBe(before);
+      expect(existsSync(current.root)).toBe(false);
+    } finally {
+      Object.defineProperty(current.session, "abort", { configurable: true, value: abort });
+    }
+    await current.cleanup();
+  });
+
+  test("cleanup waits for credential writes to settle before removing the root", async () => {
+    const originalSettle = ModelRuntime.prototype.settleCredentialWrites;
+    let started!: () => void;
+    let release!: () => void;
+    const settleStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    let calls = 0;
+    ModelRuntime.prototype.settleCredentialWrites = async () => {
+      calls++;
+      started();
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    };
+    let cleanup: Promise<void> | undefined;
+    let released = false;
+    try {
+      harness = await createHarness({ responses: ["ok"] });
+      const current = harness;
+      cleanup = current.cleanup();
+      await settleStarted;
+      expect(calls).toBe(1);
+      expect(existsSync(current.root)).toBe(true);
+      let settled = false;
+      void cleanup.then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      released = true;
+      release();
+      await cleanup;
+      expect(existsSync(current.root)).toBe(false);
+    } finally {
+      if (!released) release?.();
+      await cleanup?.catch(() => {});
+      ModelRuntime.prototype.settleCredentialWrites = originalSettle;
+    }
+  });
+
+  test("cleanup emits session_shutdown once, before disposing", async () => {
+    const reasons: string[] = [];
+    let sessionId: string | undefined;
+    harness = await createHarness({
+      extensions: [
+        (pi: ExtensionAPI) => {
+          pi.on("session_shutdown", async (event, ctx) => {
+            await Promise.resolve();
+            sessionId = ctx.sessionManager.getSessionId();
+            reasons.push(event.reason);
+          });
+        },
+      ],
+    });
+    const current = harness;
+    const expectedId = current.session.sessionManager.getSessionId();
+    await Promise.all([current.cleanup(), current.cleanup()]);
+    expect(reasons).toEqual(["quit"]);
+    expect(sessionId).toBe(expectedId);
     expect(existsSync(current.root)).toBe(false);
   });
 
@@ -496,12 +583,12 @@ describe("isolation", () => {
     const first = await createHarness({ responses: ["first"] });
     const second = await createHarness({ responses: ["second"] });
     try {
-      second.cleanup();
+      await second.cleanup();
       expect(process.env[AGENT_DIR_ENV]).toBe(first.agentDir);
       await first.run("hello");
       expect(first.lastText()).toBe("first");
     } finally {
-      first.cleanup();
+      await first.cleanup();
     }
     expect(process.env[AGENT_DIR_ENV]).toBe(before);
   });
@@ -518,14 +605,14 @@ describe("isolation", () => {
 
       // Cleaning up one must leave the other usable, not just present, and must hand the
       // agent-dir variable back to the run that is still live.
-      first.cleanup();
+      await first.cleanup();
       expect(existsSync(first.root)).toBe(false);
       expect(existsSync(second.root)).toBe(true);
       expect(process.env[AGENT_DIR_ENV]).toBe(second.agentDir);
       await second.run("again");
       expect(second.lastText()).toBe("second");
     } finally {
-      second.cleanup();
+      await second.cleanup();
     }
     expect(existsSync(second.root)).toBe(false);
   });

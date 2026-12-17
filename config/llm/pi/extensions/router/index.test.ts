@@ -59,8 +59,8 @@ const realFetch = globalThis.fetch;
 let harness: Harness | undefined;
 let cacheDir = "";
 
-afterEach(() => {
-  harness?.cleanup();
+afterEach(async () => {
+  await harness?.cleanup();
   harness = undefined;
   globalThis.fetch = realFetch;
   if (cacheDir) rmSync(cacheDir, { recursive: true, force: true });
