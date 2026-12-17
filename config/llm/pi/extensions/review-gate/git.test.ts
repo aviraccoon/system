@@ -9,10 +9,12 @@ import {
   headTree,
   hooksInactiveReason,
   hooksPath,
+  isIndexLockFailure,
   localHooksPath,
   normalizeMessage,
   repoHooks,
   repoToplevel,
+  retryOnIndexLock,
   worktreeDirty,
   writeTree,
 } from "./git";
@@ -49,6 +51,83 @@ function repoWithStagedFile(): string {
 }
 
 describe("git plumbing", () => {
+  test("retryOnIndexLock retries index-lock errors and gives up on any other failure", () => {
+    const lock = new Error("Command failed: git write-tree\nfatal: Unable to create '.git/index.lock': File exists.");
+    const waits: number[] = [];
+    let calls = 0;
+    const tree = retryOnIndexLock(
+      () => {
+        calls++;
+        if (calls < 3) throw lock;
+        return "tree";
+      },
+      (ms) => waits.push(ms),
+    );
+    expect(tree).toBe("tree");
+    expect(calls).toBe(3);
+    expect(waits).toEqual([50, 50]);
+
+    calls = 0;
+    expect(() =>
+      retryOnIndexLock(
+        () => {
+          calls++;
+          throw new Error("fatal: not a git repository");
+        },
+        () => {},
+      ),
+    ).toThrow("not a git repository");
+    expect(calls).toBe(1);
+
+    calls = 0;
+    expect(() =>
+      retryOnIndexLock(
+        () => {
+          calls++;
+          throw lock;
+        },
+        () => {},
+        2,
+      ),
+    ).toThrow("index.lock");
+    expect(calls).toBe(3);
+
+    calls = 0;
+    const defaultWaits: number[] = [];
+    expect(() =>
+      retryOnIndexLock(
+        () => {
+          calls++;
+          throw lock;
+        },
+        (ms) => defaultWaits.push(ms),
+      ),
+    ).toThrow("index.lock");
+    expect(calls).toBe(4);
+    expect(defaultWaits).toEqual([50, 50, 50]);
+  });
+
+  test("only an index lock names index.lock with File exists", () => {
+    expect(isIndexLockFailure(new Error("fatal: Unable to create '/x/.git/index.lock': File exists."))).toBe(true);
+    expect(isIndexLockFailure("fatal: Unable to create '/x/.git/index.lock': File exists.")).toBe(true);
+    expect(isIndexLockFailure(new Error("fatal: File exists"))).toBe(false);
+    expect(isIndexLockFailure(new Error("fatal: not a git repository"))).toBe(false);
+    expect(isIndexLockFailure("index.lock gone")).toBe(false);
+  });
+
+  test("writeTree retries through its runner and rejects an empty tree", () => {
+    const lock = new Error("fatal: Unable to create '/x/.git/index.lock': File exists.");
+    let calls = 0;
+    const tree = writeTree("/x", () => {
+      calls++;
+      if (calls === 1) throw lock;
+      return "tree\n";
+    });
+    expect(tree).toBe("tree");
+    expect(calls).toBe(2);
+    expect(() => writeTree("/x", () => "  \n")).toThrow("returned nothing");
+  });
+
   test("the staged tree is the one a commit records", () => {
     const dir = repoWithStagedFile();
     const tree = writeTree(dir);

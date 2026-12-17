@@ -16,9 +16,9 @@ import { expandTilde } from "../shared/paths";
 /** Where `modules/home-manager/git.nix` points `core.hooksPath`. */
 export const GATE_HOOKS_PATH = join(homedir(), ".config", "git", "hooks");
 
-/** Optional locks are off: a gate read must not race the index it reads. */
+/** Optional locks are off so a gate read does not race the index; LC_ALL keeps git error text untranslated for the lock predicate. */
 function gitEnv(): NodeJS.ProcessEnv {
-  return { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  return { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
 }
 
 export function git(args: string[], cwd: string, input?: string): string {
@@ -41,9 +41,33 @@ export function repoToplevel(cwd: string): string | null {
   }
 }
 
+/** True when git failed because another process holds the index lock. */
+export function isIndexLockFailure(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return message.includes("index.lock") && message.includes("File exists");
+}
+
+const INDEX_LOCK_WAIT_MS = 50;
+
+function waitSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** Retries a git operation when another process holds the index lock. */
+export function retryOnIndexLock<T>(attempt: () => T, wait: (ms: number) => void = waitSync, retries: number = 3): T {
+  for (let i = 0; ; i++) {
+    try {
+      return attempt();
+    } catch (err) {
+      if (i >= retries || !isIndexLockFailure(err)) throw err;
+      wait(INDEX_LOCK_WAIT_MS);
+    }
+  }
+}
+
 /** The staged tree the commit would record. Throws on an unmerged index. */
-export function writeTree(cwd: string): string {
-  const out = git(["write-tree"], cwd).trim();
+export function writeTree(cwd: string, run: (args: string[], cwd: string) => string = git): string {
+  const out = retryOnIndexLock(() => run(["write-tree"], cwd)).trim();
   if (!out) throw new Error("git write-tree returned nothing");
   return out;
 }
