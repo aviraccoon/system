@@ -28,6 +28,7 @@ import {
   restorePinState,
 } from "../shared/route-pin";
 import { routeProviderFor } from "../shared/route-select";
+import { applyToggle, loadState, type RouterState, saveState, statePath } from "../shared/router-state";
 import { loadSessionWorkload, workloadShares } from "../shared/session-workload";
 import { shortcutLabel } from "../shared/shortcuts";
 import { type CollectOptions, collectRoutes } from "./command";
@@ -52,7 +53,6 @@ import {
   zdrAsserted,
 } from "./sources/openrouter";
 import { pickAtStartup } from "./startup";
-import { applyToggle, loadState, type RouterState, saveState, statePath } from "./state";
 
 /** Toggles survive the dialog for the rest of the process, not across launches. */
 let sessionView: View = DEFAULT_VIEW;

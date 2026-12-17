@@ -7,7 +7,7 @@ A host-agnostic [MCP](https://modelcontextprotocol.io/) server exposing a single
 ## Design
 
 - **Tool**: `web_search(query, limit?, provider?, freshness?, includeDomains?, excludeDomains?, extractCount?)` — returns titles, URLs, snippets, published dates, and related questions. `freshness`/`includeDomains`/`excludeDomains` are normalized filters mapped per-provider; `extractCount` (Kagi only) fetches full page content for the top N results inline.
-- **Providers**: client + adapter live together in `providers/<name>.ts`. Host-neutral adapters (Kagi) are ready to register; host-specific ones (z.ai, whose key is host-resolved) export a `createProvider(resolveKey)` factory. The `PROVIDERS` array in `providers.ts` lists which to enable. First `isAvailable()` wins unless the caller forces one via `provider` or `WEB_SEARCH_PROVIDERS` reorders/filters.
+- **Providers**: client + adapter live together in `providers/<name>.ts`. Host-neutral adapters (Kagi) are ready to register; host-specific ones (z.ai, whose key is host-resolved) export a `createProvider(resolveKey)` factory. The `PROVIDERS` array in `providers/registry.ts` lists which to enable. First `isAvailable()` wins unless the caller forces one via `provider` or `WEB_SEARCH_PROVIDERS` reorders/filters.
 - **Canonical clients**: `providers/{kagi,zai,types,format}.ts` are pure (no host imports) and imported by pi too — single source of truth across hosts.
 - **MCP Apps**: returns `_meta.ui.resourceUri` + `structuredContent`. Supporting hosts render `mcp-app.html` in a sandboxed iframe (result cards). Non-supporting hosts see the text content and work fine.
 
@@ -38,7 +38,7 @@ Key resolution for Kagi: `KAGI_API_KEY` > `KAGI_API_KEY_FILE` > `/run/secrets/ka
 ## Adding a provider
 
 1. Create `providers/<name>.ts`: a pure client (`search(query, {apiKey, ...})`) plus either a ready `SearchProvider` adapter (if the key is host-neutral) or a `createProvider(resolveKey)` factory (if the key is host-resolved).
-2. If host-neutral, import and add to `PROVIDERS` in `providers.ts`. If host-specific, wire its key resolver there.
+2. If host-neutral, import and add to `PROVIDERS` in `providers/registry.ts`. If host-specific, wire its key resolver there.
 3. Describe its env/secret handling in the `## Environment` table above.
 
 Providers return a normalized `{ hits, relatedQuestions?, extracted? }` shape. The server handles formatting and MCP wire protocol.
@@ -58,7 +58,6 @@ Pi uses its own in-tree web-search extension (`config/llm/pi/extensions/web-sear
 | Path | Purpose |
 |---|---|
 | `index.ts` | MCP server entry. Tool + resource registration. |
-| `providers.ts` | Re-export shim (registry lives in providers/registry.ts). |
 | `providers/registry.ts` | `PROVIDERS` list, `resolveProvider`, `availableProviders`, `formatOutcome`. |
 | `providers/types.ts` | `SearchFilters`, `SearchHit`, `SearchProvider` (shared contract). |
 | `providers/format.ts` | `formatHits` — the single result formatter (shared). |

@@ -13,8 +13,6 @@ import { type Route, routeReference } from "../shared/route-catalog";
 import { bestRouteForModel } from "../shared/route-select";
 import type { MixShares } from "../shared/session-workload";
 
-export { bestRouteForModel, routesForModel, standardTier } from "../shared/route-select";
-
 /** Why pi started the session. */
 export type StartReason = "startup" | "reload" | "new" | "resume" | "fork";
 

@@ -11,7 +11,7 @@ import {
   saveState,
   statePath,
   toggleAutoPick,
-} from "./state";
+} from "./router-state";
 
 describe("parseState", () => {
   test("a missing or malformed file keeps both auto-picks on", () => {

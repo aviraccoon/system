@@ -13,9 +13,6 @@ import { kagiProvider } from "./kagi";
 import { tavilyProvider } from "./tavily";
 import type { SearchHit, SearchProvider } from "./types";
 
-// Re-export the contract so hosts import from one place.
-export type { SearchFilters, SearchProvider } from "./types";
-
 export interface SearchOutcome {
   provider: string;
   hits: SearchHit[];

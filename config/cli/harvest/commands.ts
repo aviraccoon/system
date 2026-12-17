@@ -16,7 +16,7 @@ import {
   weekDates,
   withNotes,
 } from "./format";
-import { type Candidate, formatCandidates, matchOne } from "./resolve";
+import { formatCandidates, matchOne } from "./resolve";
 
 const DAY = 24 * 3600_000;
 const WEEK = 7 * DAY;
@@ -1110,5 +1110,3 @@ export async function cmdWhoami(deps: Deps): Promise<CmdResult> {
   ].join("\n");
   return { text, json: { user: me, timestampTimers } };
 }
-
-export type { Candidate };

@@ -129,8 +129,6 @@ export function hooksPath(cwd: string): string | null {
   }
 }
 
-export { expandTilde } from "../shared/paths";
-
 /**
  * Hooks a repository ships itself. A global `core.hooksPath` shadows them, so
  * the gate chains them back in; a worktree's hooks live in the common dir.

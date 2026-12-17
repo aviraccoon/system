@@ -1,19 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import {
-  activePin,
-  applyPin,
-  isOpenRouterModel,
-  openrouter,
-  PIN_ENTRY_TYPE,
-  type Pin,
-  parsePinEntryData,
-  pinEntryData,
-  pinVerdict,
-  restorePin,
-  zdrAsserted,
-} from "./openrouter";
+import type { RoutePin } from "../../shared/route-pin";
+import { activePin, applyPin, isOpenRouterModel, openrouter, pinVerdict, zdrAsserted } from "./openrouter";
 
-const pin: Pin = { model: "acme/model-a", endpoint: "acme/fp8" };
+const pin: RoutePin = { model: "acme/model-a", endpoint: "acme/fp8" };
 
 describe("isOpenRouterModel", () => {
   test("accepts the provider prefix and a gateway baseUrl", () => {
@@ -153,53 +142,5 @@ describe("appliesPinTo", () => {
       openrouter.appliesPinTo?.({ provider: "custom", baseUrl: "https://gateway.acme.example/openrouter.ai/v1" }),
     ).toBe(true);
     expect(openrouter.appliesPinTo?.({ provider: "local" })).toBe(false);
-  });
-});
-
-describe("pin entries", () => {
-  test("round-trips a pin and a clear", () => {
-    expect(pinEntryData(pin)).toEqual({ pin });
-    expect(parsePinEntryData(pinEntryData(pin))).toEqual(pin);
-    expect(pinEntryData(undefined)).toEqual({ pin: null });
-    expect(parsePinEntryData(pinEntryData(undefined))).toBeNull();
-  });
-
-  test("malformed data is ignored rather than read as a pin", () => {
-    for (const data of [
-      undefined,
-      null,
-      "pin",
-      [],
-      {},
-      { pin: "x" },
-      { pin: { model: "", endpoint: "x" } },
-      { pin: { model: "x", endpoint: 4 } },
-    ]) {
-      expect(parsePinEntryData(data)).toBeUndefined();
-    }
-  });
-
-  test("restores the latest pin or clear on the branch and ignores other entries", () => {
-    const entry = (data: unknown, customType = PIN_ENTRY_TYPE) => ({
-      type: "custom",
-      customType,
-      data: pinEntryData(data as Pin | undefined),
-    });
-    expect(restorePin([])).toBeUndefined();
-    expect(restorePin([entry(pin)])).toEqual(pin);
-    expect(restorePin([entry(pin), entry(undefined)])).toBeUndefined();
-    expect(restorePin([entry(undefined), entry(pin)])).toEqual(pin);
-  });
-
-  test("malformed and unrelated entries do not clear a restored pin", () => {
-    const other = { model: "beta/model-b", endpoint: "beta/fp8" };
-    const entries = [
-      { type: "custom", customType: PIN_ENTRY_TYPE, data: pinEntryData(pin) },
-      { type: "custom", customType: PIN_ENTRY_TYPE, data: { pin: { model: "broken" } } },
-      { type: "custom", customType: "something-else", data: pinEntryData(other) },
-      { type: "custom", customType: "legacy-entry", data: { pin: pinEntryData(other).pin } },
-      { type: "message", customType: PIN_ENTRY_TYPE, data: pinEntryData(undefined) },
-    ];
-    expect(restorePin(entries)).toEqual(pin);
   });
 });

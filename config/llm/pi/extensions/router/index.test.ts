@@ -8,10 +8,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionFactory, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
-import { encodeRoutePinEnv, ROUTER_PIN_ENV } from "../shared/route-pin";
+import {
+  encodeRoutePinEnv,
+  pinEntryData,
+  ROUTER_PIN_ENTRY_TYPE,
+  ROUTER_PIN_ENV,
+  type RoutePin,
+} from "../shared/route-pin";
 import { createHarness, type Harness, type HarnessAnswers, plain } from "../shared/testing/session-harness";
 import routerExtension from "./index";
-import { PIN_ENTRY_TYPE, type Pin, pinEntryData } from "./sources/openrouter";
 
 const gatewayModel = {
   id: "acme/model-a",
@@ -36,7 +41,7 @@ const plainModel = {
   maxTokens: 4096,
 } as unknown as ProviderModelConfig;
 
-const pin: Pin = { model: gatewayModel.id, endpoint: "acme/fp8/priority" };
+const pin: RoutePin = { model: gatewayModel.id, endpoint: "acme/fp8/priority" };
 
 const catalogueItem = {
   id: "acme/model-a",
@@ -118,16 +123,16 @@ async function selectGatewayModel(session: Harness): Promise<void> {
   await session.session.setModel(model);
 }
 
-async function seedPin(session: Harness, next: Pin): Promise<void> {
+async function seedPin(session: Harness, next: RoutePin): Promise<void> {
   await selectGatewayModel(session);
-  session.session.sessionManager.appendCustomEntry(PIN_ENTRY_TYPE, pinEntryData(next));
+  session.session.sessionManager.appendCustomEntry(ROUTER_PIN_ENTRY_TYPE, pinEntryData(next));
   await session.session.reload();
 }
 
 const pinEntries = (session: Harness) =>
   session.session.sessionManager
     .getBranch()
-    .filter((entry) => entry.type === "custom" && entry.customType === PIN_ENTRY_TYPE) as Array<{
+    .filter((entry) => entry.type === "custom" && entry.customType === ROUTER_PIN_ENTRY_TYPE) as Array<{
     customType: string;
     data?: unknown;
   }>;
@@ -195,8 +200,8 @@ test("a clear entry in the branch beats an earlier pin and the env pin on reload
   process.env[ROUTER_PIN_ENV] = encodeRoutePinEnv(pin);
   const session = await start();
   await selectGatewayModel(session);
-  session.session.sessionManager.appendCustomEntry(PIN_ENTRY_TYPE, pinEntryData(pin));
-  session.session.sessionManager.appendCustomEntry(PIN_ENTRY_TYPE, pinEntryData(undefined));
+  session.session.sessionManager.appendCustomEntry(ROUTER_PIN_ENTRY_TYPE, pinEntryData(pin));
+  session.session.sessionManager.appendCustomEntry(ROUTER_PIN_ENTRY_TYPE, pinEntryData(undefined));
   await session.session.reload();
   expect(session.ui?.status("router-pin")).toBeUndefined();
 
@@ -215,7 +220,7 @@ test("a pin in the child environment applies when the branch has none, and the b
   });
 
   const branchPin = { model: gatewayModel.id, endpoint: "beta/fp8" };
-  session.session.sessionManager.appendCustomEntry(PIN_ENTRY_TYPE, pinEntryData(branchPin));
+  session.session.sessionManager.appendCustomEntry(ROUTER_PIN_ENTRY_TYPE, pinEntryData(branchPin));
   await session.session.reload();
   expect(plain(session.ui?.status("router-pin"))).toBe("pin beta/fp8");
   await session.run("again");
@@ -261,7 +266,7 @@ test("a data-policy refusal reaches stderr outside the TUI", async () => {
   const model = session.modelRegistry.find("faux", gatewayModel.id);
   if (!model) throw new Error("the harness has no gateway model");
   await session.session.setModel(model);
-  session.session.sessionManager.appendCustomEntry(PIN_ENTRY_TYPE, pinEntryData(pin));
+  session.session.sessionManager.appendCustomEntry(ROUTER_PIN_ENTRY_TYPE, pinEntryData(pin));
   await session.session.reload();
   const writes: string[] = [];
   const original = process.stderr.write;
@@ -284,7 +289,7 @@ test("non-TUI /router prints the stored endpoint tag, not the model label", asyn
   const model = session.modelRegistry.find("faux", gatewayModel.id);
   if (!model) throw new Error("the harness has no gateway model");
   await session.session.setModel(model);
-  session.session.sessionManager.appendCustomEntry(PIN_ENTRY_TYPE, pinEntryData(pin));
+  session.session.sessionManager.appendCustomEntry(ROUTER_PIN_ENTRY_TYPE, pinEntryData(pin));
   await session.session.reload();
   const writes: string[] = [];
   const original = process.stderr.write;

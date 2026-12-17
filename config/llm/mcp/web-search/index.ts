@@ -4,7 +4,7 @@
  * web-search MCP server
  *
  * Exposes a `web_search` tool callable by any MCP host (Claude Code, OpenCode,
- * Cursor, etc.). Providers plug in via ./providers.ts — default first-available
+ * Cursor, etc.). Providers plug in via ./providers/registry.ts — default first-available
  * is used unless the caller passes `provider` in the tool args.
  *
  * MCP Apps: returns `_meta.ui.resourceUri` pointing to a bundled HTML view.
@@ -26,7 +26,7 @@ import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from "@model
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { formatOutcome, providerNames, resolveProvider } from "./providers";
+import { formatOutcome, providerNames, resolveProvider } from "./providers/registry";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const HTML_PATH = join(__dirname, "mcp-app.html");

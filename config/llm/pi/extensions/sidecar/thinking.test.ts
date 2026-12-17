@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ModelEntry } from "../shared/model-roles";
+import { type ModelEntry, THINKING_LEVELS } from "../shared/model-roles";
 import {
   cycleEntryAutoPick,
   entryAutoPick,
@@ -8,7 +8,6 @@ import {
   hasEnableThinkingPin,
   nextAutoPick,
   nextThinking,
-  THINKING_LEVELS,
   withoutEnableThinkingPin,
 } from "./thinking";
 

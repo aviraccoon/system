@@ -28,22 +28,10 @@ import {
   type ZdrCatalog,
 } from "../../shared/or-catalog";
 import { pricePerMillion, type Route } from "../../shared/route-catalog";
-import {
-  type PinEntryData,
-  type PinEntryLike,
-  parsePinEntryData,
-  pinEntryData,
-  ROUTER_PIN_ENTRY_TYPE,
-  type RoutePin,
-  restorePin,
-} from "../../shared/route-pin";
+import type { RoutePin } from "../../shared/route-pin";
 import type { RouteSource } from "./types";
 
 const silentLog: OrCatalogLog = { info: () => {}, warn: () => {} };
-
-export type Pin = RoutePin;
-export const PIN_ENTRY_TYPE = ROUTER_PIN_ENTRY_TYPE;
-export { type PinEntryData, type PinEntryLike, parsePinEntryData, pinEntryData, restorePin };
 
 const ZDR_SETTINGS_URL = "https://openrouter.ai/settings/privacy";
 
@@ -57,9 +45,9 @@ export function isOpenRouterModel(model: { provider?: string; baseUrl?: string }
 
 /** The pin when it belongs to this model and the model routes through OpenRouter. */
 export function activePin(
-  pin: Pin | undefined,
+  pin: RoutePin | undefined,
   model: { id?: string; provider?: string; baseUrl?: string } | undefined,
-): Pin | undefined {
+): RoutePin | undefined {
   if (!pin || !isOpenRouterModel(model)) return undefined;
   return model?.id === pin.model ? pin : undefined;
 }
@@ -75,7 +63,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * pi sends, such as tools, into an explicit failure instead of silently dropping
  * the parameter.
  */
-export function applyPin(payload: unknown, pin: Pin | undefined): unknown {
+export function applyPin(payload: unknown, pin: RoutePin | undefined): unknown {
   if (!pin || !isRecord(payload)) return payload;
   const routing = isRecord(payload.provider) ? { ...payload.provider } : {};
   routing.only = [pin.endpoint];
@@ -128,7 +116,7 @@ export function isDataPolicyRefusal(message: unknown): boolean {
   return m.role === "assistant" && m.errorMessage?.includes("No endpoints found matching your data policy") === true;
 }
 
-export function dataPolicyRefusalNotice(pin: Pin): string {
+export function dataPolicyRefusalNotice(pin: RoutePin): string {
   return `OpenRouter rejected the pinned endpoint ${pin.endpoint} under its data policy; clear the pin from the picker in /router.`;
 }
 

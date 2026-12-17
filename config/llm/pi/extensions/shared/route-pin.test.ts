@@ -48,6 +48,24 @@ describe("pin entries", () => {
     expect(restorePin([{ type: "custom", customType: "other", data: pinEntryData(pin) }])).toBeUndefined();
   });
 
+  test("a malformed pin entry after a valid one leaves the pin intact", () => {
+    const entries = [
+      { type: "custom", customType: ROUTER_PIN_ENTRY_TYPE, data: pinEntryData(pin) },
+      { type: "custom", customType: ROUTER_PIN_ENTRY_TYPE, data: { pin: { model: "broken" } } },
+    ];
+    expect(restorePin(entries)).toEqual(pin);
+    expect(restorePinState(entries)).toEqual({ pin, found: true });
+  });
+
+  test("an entry that is not custom is ignored even with a matching customType", () => {
+    const entries = [
+      { type: "custom", customType: ROUTER_PIN_ENTRY_TYPE, data: pinEntryData(pin) },
+      { type: "message", customType: ROUTER_PIN_ENTRY_TYPE, data: pinEntryData(undefined) },
+    ];
+    expect(restorePin(entries)).toEqual(pin);
+    expect(restorePinState(entries)).toEqual({ pin, found: true });
+  });
+
   test("restorePinState distinguishes an absent pin from an explicit clear", () => {
     const entry = (data: unknown) => ({
       type: "custom",

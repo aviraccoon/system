@@ -14,9 +14,6 @@ import {
   type ThinkingLevel,
 } from "../shared/model-roles";
 
-// Re-exported so callers of this module do not reach into shared for the vocabulary it works in.
-export { isThinkingLevel, THINKING_LEVELS, type ThinkingLevel };
-
 /** The level an entry is configured with. `model-roles.ts` treats a missing one as "off". */
 export function entryThinking(entry: ModelEntry | undefined): ThinkingLevel {
   const level = entry?.thinking;

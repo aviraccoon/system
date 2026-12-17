@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { expandTilde } from "../shared/paths";
 import {
-  expandTilde,
   GATE_HOOKS_PATH,
   headTree,
   hooksInactiveReason,

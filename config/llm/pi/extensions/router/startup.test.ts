@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { ModelHandling } from "../shared/model-tags";
 import type { Route } from "../shared/route-catalog";
-import { bestRouteForModel, pickAtStartup, routesForModel, type StartupPick, shouldPickOnStart } from "./startup";
+import { bestRouteForModel, routesForModel } from "../shared/route-select";
+import { pickAtStartup, type StartupPick, shouldPickOnStart } from "./startup";
 
 function route(overrides: Partial<Route> = {}): Route {
   return {

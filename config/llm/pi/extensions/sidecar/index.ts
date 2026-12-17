@@ -34,7 +34,7 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { fuzzyFilter, getKeybindings, Input, Key, matchesKey, Text } from "@earendil-works/pi-tui";
-import type { ModelEntry } from "../shared/model-roles";
+import { isThinkingLevel, type ModelEntry, THINKING_LEVELS, type ThinkingLevel } from "../shared/model-roles";
 import { loadState, statePath } from "../shared/router-state";
 import { type AvailableModel, buildRows, type ChainRow, placeInChain } from "./rows";
 import {
@@ -43,10 +43,7 @@ import {
   entryForAdd,
   entryThinking,
   hasEnableThinkingPin,
-  isThinkingLevel,
   nextThinking,
-  THINKING_LEVELS,
-  type ThinkingLevel,
   withoutEnableThinkingPin,
 } from "./thinking";
 
