@@ -14,6 +14,7 @@
 import { resolve } from "node:path";
 import type { AgentToolResult, AgentToolUpdateCallback, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { dispatchRan } from "../edit-guard/journal-fresh";
 import type { ReviewLedgerEntry } from "../shared/review-ledger";
 import { formatGateNote, type GateOutcome } from "./gate";
 import { headTree, hooksInactiveReason, normalizeMessage, repoToplevel, worktreeDirty, writeTree } from "./git";
@@ -72,6 +73,8 @@ export interface ReviewDeps {
   ) => Promise<DispatchResult>;
   /** Answers all four questions; null when one did not answer. */
   classify: (input: { report: string; proposedMessage: string }) => Promise<GateOutcome | null>;
+  /** Checks review-gate's own prerequisites before dispatch; one sentence per problem. */
+  preflight: () => Promise<string[]>;
   record: (entry: ReviewLedgerEntry) => void;
   now: () => Date;
   sessionId: string;
@@ -88,7 +91,7 @@ export interface ReviewDeps {
 export function nothingStagedRefusal(tree: string, head: string | null, dirty: boolean): string | null {
   // An unborn HEAD is null, which no tree can equal.
   if (head !== tree || !dirty) return null;
-  return `review: nothing is staged. The index tree is HEAD's (${tree.slice(0, 8)}), so this round would be recorded against the last commit, and the change you are preparing would show as an unreviewed delta. Stage it, then call the \`review\` tool again. For a working-tree round that records no verdict, pass scope "paths" instead.`;
+  return `nothing is staged. The index tree is HEAD's (${tree.slice(0, 8)}), so this round would be recorded against the last commit, and the change you are preparing would show as an unreviewed delta. Stage it, then call the \`review\` tool again. For a working-tree round that records no verdict, pass scope "paths" instead.`;
 }
 
 /**
@@ -160,105 +163,62 @@ function completedReview(details: unknown): boolean {
   return result.stopReason !== "aborted" && result.stopReason !== "max_turns_exceeded";
 }
 
-export async function runReview(
-  params: ReviewInput,
-  ctx: ExtensionToolContext,
-  deps: ReviewDeps,
-  signal?: AbortSignal,
-  onUpdate?: AgentToolUpdateCallback<unknown>,
-): Promise<AgentToolResult<unknown>> {
-  const cwd = params.cwd ? resolve(ctx.cwd, params.cwd) : ctx.cwd;
-  const scope = params.scope ?? "staged";
+/** The sentence every pre-dispatch refusal starts with, so a failed call cannot read as a completed round. */
+export const REVIEW_NOT_COMPLETED = "The review run was not completed. Nothing was recorded.";
 
-  // A paths round records nothing, so the message is neither required nor a gate
-  // input; accepting one would imply it was judged for a commit.
-  if (scope === "paths" && params.proposedMessage !== undefined) {
-    return textResult(
-      'review: a paths round records nothing, so it takes no proposedMessage. Drop it, or use scope "staged" for a pre-commit round.',
-      undefined,
-      true,
-    );
-  }
+/** A dispatch that returned children re-arms edit-guard's journal gate; the agent sees the requirement while reading the result. */
+export const JOURNAL_REMINDER =
+  "Write the journal before the next subagent dispatch: edit-guard requires a journal write newer than this round.";
 
-  // Empty for a paths round, which records no message and reaches neither the
-  // classifier nor the ledger.
-  let message = "";
-  if (params.proposedMessage !== undefined) {
-    try {
-      message = normalizeMessage(params.proposedMessage, cwd);
-    } catch (err) {
-      return textResult(`review: could not normalize the proposed message (${String(err)}).`, undefined, true);
-    }
-    if (!message) {
-      return textResult(
-        "review: proposedMessage is empty after cleanup; pass the message as it will be committed.",
-        undefined,
-        true,
-      );
-    }
-  }
-  if (scope === "staged" && !message) {
-    return textResult(
-      "review: proposedMessage is required for a staged round; pass the message as it will be committed.",
-      undefined,
-      true,
-    );
-  }
+function withJournalReminder(result: AgentToolResult<unknown>, ran: boolean): AgentToolResult<unknown> {
+  if (!ran) return result;
+  const content = [...result.content];
+  const last = content[content.length - 1] as { type: "text"; text: string };
+  content[content.length - 1] = { ...last, text: `${last.text}\n${JOURNAL_REMINDER}` };
+  return { ...result, content };
+}
 
-  // Outside a repository there is no ref to gate, but the review is still
-  // useful; run it and record nothing. A paths round records nothing either way,
-  // so it does not read the tree at all.
-  const repo = scope === "staged" ? repoToplevel(cwd) : null;
-  let tree: string | null = null;
-  let head: string | null = null;
-  let dirty = false;
-  if (repo) {
-    try {
-      tree = writeTree(cwd);
-      head = headTree(cwd);
-      // Only the nothing-staged guard reads the status, so a normal round does
-      // not pay for it.
-      if (head === tree) dirty = worktreeDirty(cwd);
-    } catch (err) {
-      return textResult(
-        `review: cannot read the index tree or HEAD's tree (${String(err)}). Resolve the repository state first.`,
-        undefined,
-        true,
-      );
-    }
-  }
-  const refusal = tree ? nothingStagedRefusal(tree, head, dirty) : null;
-  if (refusal) return textResult(refusal, undefined, true);
+/** Every pre-dispatch issue in one error, so fixing the call takes one retry. */
+function preflightError(issues: string[]): string {
+  if (issues.length === 1) return `${REVIEW_NOT_COMPLETED}\n\nReview: ${issues[0]}`;
+  const list = issues.map((issue, index) => `${index + 1}. ${issue}`).join("\n");
+  return `${REVIEW_NOT_COMPLETED}\n\nFix all of the following, then call the \`review\` tool again:\n${list}`;
+}
 
-  // The child's partials stream through unchanged: the tool's renderResult
-  // delegates to the subagent renderer, so the live feed (tool calls, thinking,
-  // text) is what a steer decision reads.
-  const dispatched = await deps.dispatch(
-    {
-      agent: "reviewer",
-      task: scope === "staged" ? taskWithMessage(params.task, message) : taskWithPathsScope(params.task),
-      ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
-      ...(params.journal === undefined ? {} : { journal: params.journal }),
-      ...(params.maxTurns === undefined ? {} : { maxTurns: params.maxTurns }),
-    },
-    { signal, onUpdate },
-  );
+/** Note under a round whose reviewer did not return a completed report. */
+export function notCompletedNote(cause: string): string {
+  return `gate: the review run was not completed. ${cause} Nothing was recorded.`;
+}
 
-  const report = reportText(dispatched);
+function failureCause(details: unknown): string {
+  const data = details as { results?: unknown } | null;
+  const results = Array.isArray(data?.results) ? data.results : [];
+  const first = results[0] as { agent?: unknown; exitCode?: unknown; stopReason?: unknown } | undefined;
+  if (!first) return "The dispatch failed before the reviewer started.";
+  if (first.stopReason === "aborted") return "It was aborted by the user.";
+  if (first.stopReason === "max_turns_exceeded") return "The reviewer reached the turn limit.";
+  if (first.agent !== "reviewer") return "The dispatch did not run the reviewer.";
+  if (typeof first.exitCode === "number" && first.exitCode !== 0)
+    return `The reviewer exited with code ${first.exitCode}.`;
+  return "The reviewer did not finish.";
+}
+
+async function finishDispatched(args: {
+  dispatched: DispatchResult;
+  report: string;
+  scope: ReviewScope;
+  repo: string | null;
+  tree: string | null;
+  cwd: string;
+  message: string;
+  deps: ReviewDeps;
+}): Promise<AgentToolResult<unknown>> {
+  const { dispatched, report, scope, repo, tree, cwd, message, deps } = args;
   if (dispatched.isError || !completedReview(dispatched.details)) {
-    return noteResult(
-      report,
-      "gate: the reviewer did not complete a review run; nothing recorded. Call the `review` tool again.",
-      undefined,
-      true,
-    );
+    return noteResult(report, notCompletedNote(failureCause(dispatched.details)), undefined, true);
   }
   if (!report) {
-    return textResult(
-      "gate: the review returned no report; nothing recorded. Call the `review` tool again.",
-      undefined,
-      true,
-    );
+    return textResult(notCompletedNote("The reviewer returned no report."), undefined, true);
   }
   if (scope === "paths") return noteResult(report, PATHS_ROUND_NOTE, dispatched.details);
   if (!repo || !tree) {
@@ -320,6 +280,99 @@ export async function runReview(
   // The report and the note travel as separate blocks: the renderer draws the
   // child's turn view from `details` and appends the note from the last block.
   return noteResult(report, cleanNote(outcome, tree, cwd), dispatched.details);
+}
+
+export async function runReview(
+  params: ReviewInput,
+  ctx: ExtensionToolContext,
+  deps: ReviewDeps,
+  signal?: AbortSignal,
+  onUpdate?: AgentToolUpdateCallback<unknown>,
+): Promise<AgentToolResult<unknown>> {
+  const cwd = params.cwd ? resolve(ctx.cwd, params.cwd) : ctx.cwd;
+  const scope = params.scope ?? "staged";
+  const issues: string[] = [];
+
+  // A paths round records nothing, so the message is neither required nor a gate
+  // input; accepting one would imply it was judged for a commit.
+  if (scope === "paths" && params.proposedMessage !== undefined) {
+    issues.push(
+      'a paths round records nothing, so it takes no proposedMessage. Drop it, or use scope "staged" for a pre-commit round.',
+    );
+  }
+
+  // Empty for a paths round, which records no message and reaches neither the
+  // classifier nor the ledger.
+  let message = "";
+  if (scope === "staged") {
+    if (params.proposedMessage !== undefined) {
+      try {
+        message = normalizeMessage(params.proposedMessage, cwd);
+        if (!message) issues.push("proposedMessage is empty after cleanup; pass the message as it will be committed.");
+      } catch (err) {
+        issues.push(`the proposed message could not be normalized (${String(err)}).`);
+      }
+    } else {
+      issues.push("proposedMessage is required for a staged round; pass the message as it will be committed.");
+    }
+  }
+
+  // Outside a repository there is no ref to gate, but the review is still
+  // useful; run it and record nothing. A paths round records nothing either way,
+  // so it does not read the tree at all.
+  const repo = scope === "staged" ? repoToplevel(cwd) : null;
+  let tree: string | null = null;
+  let head: string | null = null;
+  let dirty = false;
+  if (repo) {
+    try {
+      tree = writeTree(cwd);
+      head = headTree(cwd);
+      // Only the nothing-staged guard reads the status, so a normal round does
+      // not pay for it.
+      if (head === tree) dirty = worktreeDirty(cwd);
+    } catch (err) {
+      issues.push(`cannot read the index tree or HEAD's tree (${String(err)}). Resolve the repository state first.`);
+    }
+  }
+  const refusal = tree ? nothingStagedRefusal(tree, head, dirty) : null;
+  if (refusal) issues.push(refusal);
+
+  if (scope === "staged" && repo) {
+    try {
+      issues.push(...(await deps.preflight()));
+    } catch (err) {
+      issues.push(`the preflight check failed (${String(err)}).`);
+    }
+  }
+  if (issues.length > 0) return textResult(preflightError(issues), undefined, true);
+
+  // The child's partials stream through unchanged: the tool's renderResult
+  // delegates to the subagent renderer, so the live feed (tool calls, thinking,
+  // text) is what a steer decision reads.
+  const dispatched = await deps.dispatch(
+    {
+      agent: "reviewer",
+      task: scope === "staged" ? taskWithMessage(params.task, message) : taskWithPathsScope(params.task),
+      ...(params.cwd === undefined ? {} : { cwd: params.cwd }),
+      ...(params.journal === undefined ? {} : { journal: params.journal }),
+      ...(params.maxTurns === undefined ? {} : { maxTurns: params.maxTurns }),
+    },
+    { signal, onUpdate },
+  );
+
+  const report = reportText(dispatched);
+  const result = await finishDispatched({
+    dispatched,
+    report,
+    scope,
+    repo,
+    tree,
+    cwd,
+    message,
+    deps,
+  });
+  return withJournalReminder(result, dispatchRan(dispatched.details));
 }
 
 /** A clean verdict where the hooks will not run is an honest warning, not a pass. */

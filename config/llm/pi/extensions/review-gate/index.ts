@@ -52,15 +52,26 @@ function setGateDisabled(disabled: boolean): void {
   writeFileSync(OFF_PATH, `${JSON.stringify({ at: new Date().toISOString() }, null, 2)}\n`, "utf-8");
 }
 
+function classifierCredentialIssue(provider: string = CLASSIFIER_PROVIDER): string {
+  return `the gate classifier has no credential for "${provider}"; a role in roles.json must name a model of that provider.`;
+}
+
+/** The classifier credential check, run before dispatch so a missing key costs no reviewer round. */
+export async function classifierPreflight(
+  resolveAuth: () => Promise<{ apiKey?: string | null } | null>,
+  provider: string = CLASSIFIER_PROVIDER,
+): Promise<string[]> {
+  const auth = await resolveAuth();
+  return auth?.apiKey ? [] : [classifierCredentialIssue(provider)];
+}
+
 async function classify(
   ctx: ExtensionContext,
   input: { report: string; proposedMessage: string },
 ): Promise<GateOutcome | null> {
   const auth = await resolveProviderAuth(CLASSIFIER_PROVIDER, ctx.modelRegistry);
   if (!auth?.apiKey) {
-    throw new Error(
-      `no credential for "${CLASSIFIER_PROVIDER}"; a role in roles.json must name a model of that provider`,
-    );
+    throw new Error(classifierCredentialIssue(CLASSIFIER_PROVIDER));
   }
   const result = await decisionsComplete(
     {
@@ -446,6 +457,7 @@ export default function reviewGateExtension(pi: ExtensionAPI, options: { decisio
             };
           },
           classify: (input) => classify(ctx, input),
+          preflight: () => classifierPreflight(() => resolveProviderAuth(CLASSIFIER_PROVIDER, ctx.modelRegistry)),
           record: (entry: ReviewLedgerEntry) => {
             recordReview(LEDGER_PATH, entry);
           },

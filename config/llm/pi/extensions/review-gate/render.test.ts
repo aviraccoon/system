@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AgentToolResult, Theme, ToolRenderResultOptions } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { gateNoteColor, gateNoteText, renderReviewResult } from "./render";
-import { PATHS_ROUND_NOTE } from "./review-tool";
+import { notCompletedNote, PATHS_ROUND_NOTE } from "./review-tool";
 
 const theme = {
   fg: (_color: string, text: string) => text,
@@ -40,7 +40,7 @@ describe("review tool rendering", () => {
     // The emitted note, not a hand-copied prefix: rewording it must not leave the
     // color branch silently stranded on the error fallback.
     expect(gateNoteColor(PATHS_ROUND_NOTE)).toBe("warning");
-    expect(gateNoteColor("gate: the reviewer did not complete a review run")).toBe("error");
+    expect(gateNoteColor(notCompletedNote("It was aborted by the user."))).toBe("error");
   });
 
   test("a completed result without details renders in full, not as a running child", () => {

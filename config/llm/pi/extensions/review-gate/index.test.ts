@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import reviewGateExtension, { dropStatusHeading, statusText } from "./index";
+import reviewGateExtension, { classifierPreflight, dropStatusHeading, statusText } from "./index";
 import { isolateGitConfig } from "./test-git-config";
 
 const dirs: string[] = [];
@@ -67,6 +67,18 @@ function fakePlugin(options: { decisionLogPath?: string } = {}): {
   if (!command) throw new Error("review-gate registered no command");
   return { toolCall, command };
 }
+
+describe("classifier preflight", () => {
+  test("a missing credential names the provider and roles.json", async () => {
+    const missing = await classifierPreflight(async () => null, "acme");
+    expect(missing).toHaveLength(1);
+    expect(missing[0]).toContain('no credential for "acme"');
+    expect(missing[0]).toContain("roles.json");
+    expect(missing[0]).not.toContain('"openrouter"');
+    expect(await classifierPreflight(async () => ({ apiKey: undefined }), "acme")).toEqual(missing);
+    expect(await classifierPreflight(async () => ({ apiKey: "k" }), "acme")).toEqual([]);
+  });
+});
 
 describe("/review-gate log", () => {
   test("shows the last decisions from the log it reads", async () => {

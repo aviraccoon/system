@@ -9,8 +9,10 @@ import { type GateOutcome, gateFromAnswers } from "./gate";
 import { gateNoteColor } from "./render";
 import {
   type DispatchResult,
+  JOURNAL_REMINDER,
   nothingStagedRefusal,
   PATHS_ROUND_NOTE,
+  REVIEW_NOT_COMPLETED,
   type ReviewDeps,
   runReview,
   taskWithMessage,
@@ -121,6 +123,7 @@ function deps(overrides: Partial<ReviewDeps> = {}): ReviewDeps & Recorded {
     entries,
     dispatch: async () => report(),
     classify: async () => outcome(),
+    preflight: async () => [],
     record: (entry) => {
       entries.push(entry);
     },
@@ -239,6 +242,7 @@ describe("paths scope", () => {
     }
     expect(result.isError).toBeFalsy();
     expect(text(result)).toContain("gate: nothing recorded");
+    expect(text(result)).toContain(JOURNAL_REMINDER);
     expect(text(result)).toContain('scope "staged"');
     expect(result.details).toBe(dispatched.details);
   });
@@ -366,7 +370,7 @@ describe("review tool", () => {
     const d = deps({ dispatch: async () => ({ content: [], isError: true, details: undefined }) });
     const result = await runReview({ task: "review", proposedMessage: MESSAGE }, ctxAt(dir), d);
     expect(d.entries).toHaveLength(0);
-    expect(text(result)).toContain("nothing recorded");
+    expect(text(result)).toContain("Nothing was recorded.");
   });
 
   test("a subagent refusal without an error flag records nothing", async () => {
@@ -380,15 +384,20 @@ describe("review tool", () => {
     });
     const result = await runReview({ task: "review", proposedMessage: MESSAGE }, ctxAt(dir), d);
     expect(d.entries).toHaveLength(0);
-    expect(text(result)).toContain("did not complete a review run");
+    const out = text(result);
+    expect(out).toContain("the review run was not completed");
+    expect(out).toContain("The dispatch failed before the reviewer started.");
   });
 
   test("a nonzero exit or a max-turns stop records nothing", async () => {
     const dir = repo();
-    for (const result of [
-      { agent: "reviewer", exitCode: 1 },
-      { agent: "reviewer", exitCode: 0, stopReason: "max_turns_exceeded" },
-      { agent: "researcher", exitCode: 0 },
+    for (const { result, cause } of [
+      { result: { agent: "reviewer", exitCode: 1 }, cause: "The reviewer exited with code 1." },
+      {
+        result: { agent: "reviewer", exitCode: 0, stopReason: "max_turns_exceeded" },
+        cause: "The reviewer reached the turn limit.",
+      },
+      { result: { agent: "researcher", exitCode: 0 }, cause: "The dispatch did not run the reviewer." },
     ]) {
       const d = deps({
         dispatch: async () => ({
@@ -399,7 +408,8 @@ describe("review tool", () => {
       });
       const outcome = await runReview({ task: "review", proposedMessage: MESSAGE }, ctxAt(dir), d);
       expect(d.entries).toHaveLength(0);
-      expect(text(outcome)).toContain("did not complete a review run");
+      expect(text(outcome)).toContain("the review run was not completed");
+      expect(text(outcome)).toContain(cause);
     }
   });
 
@@ -446,6 +456,7 @@ describe("review tool", () => {
     expect(d.entries).toHaveLength(0);
     expect(result.isError).toBe(true);
     expect(text(result)).toContain("changed during the review");
+    expect(text(result)).toContain(JOURNAL_REMINDER);
   });
 
   test("outside a repository the review runs and nothing is recorded", async () => {
@@ -498,5 +509,173 @@ describe("review tool", () => {
     expect(ran).toBe(false);
     expect(d.entries).toHaveLength(0);
     expect(text(result)).toContain("cannot read the index tree or HEAD's tree");
+  });
+});
+
+describe("pre-dispatch errors", () => {
+  test("every problem comes in one numbered error and the reviewer never starts", async () => {
+    const dir = committedRepo();
+    writeFileSync(join(dir, "a.txt"), "unstaged\n");
+    let ran = false;
+    const d = deps({
+      dispatch: async () => {
+        ran = true;
+        return report();
+      },
+      preflight: async () => ['the gate classifier has no credential for "openrouter"'],
+    });
+    const result = await runReview({ task: "review" }, ctxAt(dir), d);
+    expect(ran).toBe(false);
+    expect(result.isError).toBe(true);
+    const out = text(result);
+    expect(out).toContain(REVIEW_NOT_COMPLETED);
+    expect(out).toContain("Fix all of the following, then call the `review` tool again:");
+    expect(out).toContain("1. proposedMessage is required for a staged round");
+    expect(out).toContain("2. nothing is staged");
+    expect(out).toContain('3. the gate classifier has no credential for "openrouter"');
+  });
+
+  test("a single problem keeps the short error with the same opening", async () => {
+    const dir = repo();
+    const result = await runReview({ task: "review", proposedMessage: " \n" }, ctxAt(dir), deps());
+    expect(text(result)).toBe(
+      `${REVIEW_NOT_COMPLETED}\n\nReview: proposedMessage is empty after cleanup; pass the message as it will be committed.`,
+    );
+  });
+
+  test("a paths round skips the stale-classifier preflight", async () => {
+    const dir = repo();
+    execFileSync("git", ["restore", "--staged", "a.txt"], { cwd: dir });
+    let checks = 0;
+    const d = deps({
+      preflight: async () => {
+        checks++;
+        return ["the gate classifier has no credential"];
+      },
+    });
+    const result = await runReview({ task: "review src/a.ts", scope: "paths" }, ctxAt(dir), d);
+    expect(checks).toBe(0);
+    expect(text(result)).toContain("gate: nothing recorded");
+  });
+
+  test("an aborted run names the user as the aborter", async () => {
+    const dir = repo();
+    const d = deps({
+      dispatch: async () => ({
+        content: [{ type: "text", text: "Agent run aborted by the user: no report was produced" }],
+        isError: true,
+        details: { mode: "single", results: [{ agent: "reviewer", exitCode: 0, stopReason: "aborted" }] },
+      }),
+    });
+    const result = await runReview({ task: "review", proposedMessage: MESSAGE }, ctxAt(dir), d);
+    expect(d.entries).toHaveLength(0);
+    const out = text(result);
+    expect(out).toContain("gate: the review run was not completed.");
+    expect(out).toContain("It was aborted by the user.");
+    expect(out).toContain("Nothing was recorded.");
+    expect(out).toContain(JOURNAL_REMINDER);
+    expect(out).not.toContain("No models match");
+  });
+
+  test("a blocked dispatch keeps the blocker and says the reviewer was not started", async () => {
+    const dir = repo();
+    const blocker = "edit-guard: dispatch blocked and did not run — the entry (example.md) has no write newer.";
+    const d = deps({
+      dispatch: async () => ({ content: [{ type: "text", text: blocker }], isError: true, details: undefined }),
+    });
+    const result = await runReview({ task: "review", proposedMessage: MESSAGE }, ctxAt(dir), d);
+    expect(d.entries).toHaveLength(0);
+    expect(result.isError).toBe(true);
+    expect(result.content).toHaveLength(2);
+    expect((result.content[0] as { text: string }).text).toBe(blocker);
+    const note = (result.content[1] as { text: string }).text;
+    expect(note).toContain("gate: the review run was not completed.");
+    expect(note).toContain("The dispatch failed before the reviewer started.");
+    expect(note).toContain("Nothing was recorded.");
+    expect(note).not.toContain(JOURNAL_REMINDER);
+  });
+
+  test("a dispatched round reminds the agent of the journal gate", async () => {
+    const dir = repo();
+    const result = await runReview({ task: "review", proposedMessage: MESSAGE }, ctxAt(dir), deps());
+    expect(text(result)).toContain(JOURNAL_REMINDER);
+  });
+
+  test("a pre-dispatch refusal does not carry the journal reminder", async () => {
+    const dir = repo();
+    const result = await runReview({ task: "review" }, ctxAt(dir), deps());
+    expect(text(result)).not.toContain(JOURNAL_REMINDER);
+  });
+
+  test("a failing preflight check is reported with the other problems", async () => {
+    const dir = repo();
+    const result = await runReview(
+      { task: "review" },
+      ctxAt(dir),
+      deps({
+        preflight: async () => {
+          throw new Error("registry unavailable");
+        },
+      }),
+    );
+    const out = text(result);
+    expect(out).toContain("proposedMessage is required for a staged round");
+    expect(out).toContain("the preflight check failed (Error: registry unavailable)");
+  });
+
+  test("a non-single dispatch names the generic cause", async () => {
+    const dir = repo();
+    const d = deps({
+      dispatch: async () => ({
+        content: [{ type: "text", text: "partial report that must not count" }],
+        isError: false,
+        details: { mode: "parallel", results: [{ agent: "reviewer", exitCode: 0 }] },
+      }),
+    });
+    const result = await runReview({ task: "review", proposedMessage: MESSAGE }, ctxAt(dir), d);
+    expect(d.entries).toHaveLength(0);
+    expect(text(result)).toContain("The reviewer did not finish.");
+  });
+
+  test("a staged round outside a repository still dispatches when the preflight would fail", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "review-tool-no-repo-"));
+    dirs.push(dir);
+    let checks = 0;
+    let ran = false;
+    const d = deps({
+      preflight: async () => {
+        checks++;
+        return ["the gate classifier has no credential"];
+      },
+      dispatch: async () => {
+        ran = true;
+        return report();
+      },
+    });
+    const result = await runReview({ task: "review", proposedMessage: MESSAGE }, ctxAt(dir), d);
+    expect(checks).toBe(0);
+    expect(ran).toBe(true);
+    expect(d.entries).toHaveLength(0);
+    expect(text(result)).toContain("not a git repository");
+    expect(text(result)).not.toContain("classifier");
+  });
+
+  test("a missing cwd fails message normalization before the reviewer runs", async () => {
+    const dir = repo();
+    let ran = false;
+    const d = deps({
+      dispatch: async () => {
+        ran = true;
+        return report();
+      },
+    });
+    const result = await runReview(
+      { task: "review", proposedMessage: MESSAGE, cwd: join(dir, "missing") },
+      ctxAt(dir),
+      d,
+    );
+    expect(ran).toBe(false);
+    expect(d.entries).toHaveLength(0);
+    expect(text(result)).toContain("the proposed message could not be normalized");
   });
 });
