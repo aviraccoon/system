@@ -7,8 +7,12 @@ import {
   chainStreamWarning,
   childRetryPending,
   exitStopReason,
+  failedChainMessage,
+  failedRunMessage,
+  failureReason,
   finalAnswerText,
   mergeAttemptMessages,
+  parallelFailureOutput,
   resolveAgentTargets,
   resultFailed,
   type SingleResult,
@@ -65,6 +69,76 @@ describe("finalAnswerText", () => {
     const r = result({ stopReason: "error", errorMessage: "Network connection lost.", messages });
     expect(resultFailed(r)).toBe(false);
     expect(attemptOutcome(r).outputEmpty).toBe(false);
+  });
+});
+
+describe("failure formatting", () => {
+  const startupWarning = 'Warning: No models match pattern "llama.cpp/foo:bar"\n';
+
+  test("a user abort names the user, not the child's startup stderr", () => {
+    const aborted = result({
+      stopReason: "aborted",
+      exitCode: 0,
+      attempts: 3,
+      stderr: startupWarning,
+      messages: [],
+    });
+    expect(failureReason(aborted)).toBe("aborted by the user");
+    expect(failedRunMessage(aborted)).toBe("Agent run aborted by the user (after 3 attempts): no report was produced");
+    expect(failedChainMessage(aborted, 2, "reviewer")).toBe(
+      "Chain stopped at step 2 (reviewer): aborted by the user (after 3 attempts)",
+    );
+    expect(parallelFailureOutput(aborted)).toBe("aborted by the user");
+  });
+
+  test("an abort mid-run keeps the text produced so far", () => {
+    const aborted = result({
+      stopReason: "aborted",
+      exitCode: 0,
+      stderr: startupWarning,
+      messages: [assistant({ type: "text", text: "partial findings" })],
+    });
+    expect(failureReason(aborted)).toBe("aborted by the user: partial findings");
+    expect(failedRunMessage(aborted)).toBe("Agent run aborted by the user: partial findings");
+    expect(failedChainMessage(aborted, 1, "worker")).toBe(
+      "Chain stopped at step 1 (worker): aborted by the user: partial findings",
+    );
+    expect(parallelFailureOutput(aborted)).toBe("aborted by the user: partial findings");
+  });
+
+  test("other failures keep the child's error or stderr", () => {
+    const errored = result({
+      stopReason: "error",
+      exitCode: 1,
+      attempts: 2,
+      errorMessage: "provider blew up",
+      messages: [],
+    });
+    expect(failureReason(errored)).toBe("provider blew up");
+    expect(failedRunMessage(errored)).toBe("Agent error: provider blew up (after 2 attempts)");
+    expect(failedChainMessage(errored, 1, "reviewer")).toBe(
+      "Chain stopped at step 1 (reviewer): provider blew up (after 2 attempts)",
+    );
+    const unknown = result({ exitCode: 1, stderr: 'Unknown agent: "typo".', messages: [] });
+    expect(failureReason(unknown)).toBe('Unknown agent: "typo".');
+    expect(failedRunMessage(unknown)).toBe('Agent failed: Unknown agent: "typo".');
+    const silent = result({ stopReason: "error", exitCode: 0, messages: [] });
+    expect(failureReason(silent)).toBe("(no output)");
+    expect(failureReason(silent, "kept progress")).toBe("kept progress");
+  });
+
+  test("a parallel entry prefers its text over the error", () => {
+    const withText = result({
+      stopReason: "error",
+      exitCode: 1,
+      errorMessage: "provider blew up",
+      messages: [assistant({ type: "text", text: "partial work" })],
+    });
+    expect(parallelFailureOutput(withText)).toBe("partial work");
+    const errorOnly = result({ stopReason: "error", exitCode: 1, errorMessage: "only error", messages: [] });
+    expect(parallelFailureOutput(errorOnly)).toBe("only error");
+    const empty = result({ stopReason: "error", exitCode: 1, stderr: startupWarning, messages: [] });
+    expect(parallelFailureOutput(empty)).toBe(startupWarning);
   });
 });
 

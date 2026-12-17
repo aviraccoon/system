@@ -25,7 +25,7 @@ import {
 import { markPending } from "../shared/pending-work";
 import { WakeDelivery } from "../shared/wake-delivery";
 import type { AgentConfig } from "./agents";
-import { getFinalOutput, resultFailed, runSingleAgent, type SingleResult } from "./rpc";
+import { failureReason, getFinalOutput, resultFailed, runSingleAgent, type SingleResult } from "./rpc";
 
 export type RunStatus = "running" | "done" | "failed" | "cancelled";
 
@@ -316,7 +316,7 @@ export class BackgroundRuns {
     if (result?.sessionFile && result.sessionFile !== run.sessionFile) {
       run.sessionFile = result.sessionFile;
     }
-    if (result) run.output = result.errorMessage || result.stderr || getFinalOutput(result.messages) || run.output;
+    if (result) run.output = failureReason(result, run.output);
     const seconds = Math.floor(Date.now() / 1000);
     try {
       const markers =

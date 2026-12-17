@@ -34,9 +34,12 @@ import { planDispatch } from "./dispatch";
 import { journalPath, taskForChild } from "./journal-task";
 import { renderCall as renderCallFn, renderResult as renderResultFn, withSessionPaths } from "./render";
 import {
+  failedChainMessage,
+  failedRunMessage,
   getAvailableRoles,
   getFinalOutput,
   getRolePrimaryModel,
+  parallelFailureOutput,
   resultFailed,
   runSingleAgent,
   type SingleResult,
@@ -323,19 +326,13 @@ export default function subagentExtension(pi: ExtensionAPI) {
 
             const isError = resultFailed(result);
             if (isError) {
-              const errorMsg = result.errorMessage || result.stderr || getFinalOutput(result.messages) || "(no output)";
-              const attemptsNote = (result.attempts ?? 1) > 1 ? ` (after ${result.attempts} attempts)` : "";
               return {
                 content: [
                   {
                     type: "text",
-                    text: withSessionPaths(
-                      withChainWarnings(
-                        `Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}${attemptsNote}`,
-                        results,
-                      ),
-                      [{ path: result.sessionFile, pid: result.pid }],
-                    ),
+                    text: withSessionPaths(withChainWarnings(failedChainMessage(result, i + 1, step.agent), results), [
+                      { path: result.sessionFile, pid: result.pid },
+                    ]),
                   },
                 ],
                 details: makeDetails("chain")(results),
@@ -438,7 +435,7 @@ export default function subagentExtension(pi: ExtensionAPI) {
 
           const successCount = results.filter((r) => !resultFailed(r)).length;
           const summaries = results.map((r) => {
-            const output = getFinalOutput(r.messages) || r.errorMessage || r.stderr;
+            const output = parallelFailureOutput(r);
             return `[${r.agent}] ${resultFailed(r) ? "failed" : "completed"}:\n${withStreamWarning(output || "(no output)", r)}`;
           });
           return {
@@ -481,15 +478,11 @@ export default function subagentExtension(pi: ExtensionAPI) {
           unregisterHandle(handleId);
           const isError = resultFailed(result);
           if (isError) {
-            const errorMsg = result.errorMessage || result.stderr || getFinalOutput(result.messages) || "(no output)";
-            const attemptsNote = (result.attempts ?? 1) > 1 ? ` (after ${result.attempts} attempts)` : "";
             return {
               content: [
                 {
                   type: "text",
-                  text: withSessionPaths(`Agent ${result.stopReason || "failed"}: ${errorMsg}${attemptsNote}`, [
-                    { path: result.sessionFile, pid: result.pid },
-                  ]),
+                  text: withSessionPaths(failedRunMessage(result), [{ path: result.sessionFile, pid: result.pid }]),
                 },
               ],
               details: makeDetails("single")([result]),

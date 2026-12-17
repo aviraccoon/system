@@ -212,6 +212,42 @@ export function resultFailed(r: SingleResult): boolean {
 }
 
 /**
+ * Why a failed run stopped, in the caller's words. A user abort is the user's
+ * action: the child's stderr carries startup scope warnings, not a cause.
+ */
+export function failureReason(result: SingleResult, fallback: string = "(no output)"): string {
+  if (result.stopReason === "aborted") {
+    const text = getFinalOutput(result.messages).trim();
+    return text ? `aborted by the user: ${text}` : "aborted by the user";
+  }
+  return result.errorMessage || result.stderr || getFinalOutput(result.messages) || fallback;
+}
+
+function attemptsNote(result: SingleResult): string {
+  return (result.attempts ?? 1) > 1 ? ` (after ${result.attempts} attempts)` : "";
+}
+
+/** Single-mode failure headline, with the abort named as the user's action. */
+export function failedRunMessage(result: SingleResult): string {
+  if (result.stopReason === "aborted") {
+    const text = getFinalOutput(result.messages).trim();
+    return `Agent run aborted by the user${attemptsNote(result)}: ${text || "no report was produced"}`;
+  }
+  return `Agent ${result.stopReason || "failed"}: ${failureReason(result)}${attemptsNote(result)}`;
+}
+
+/** Chain failure line: a stopped step keeps its partial text and names the user on an abort. */
+export function failedChainMessage(result: SingleResult, step: number, agent: string): string {
+  return `Chain stopped at step ${step} (${agent}): ${failureReason(result)}${attemptsNote(result)}`;
+}
+
+/** Body under a parallel entry: text outranks the error; an abort names the user and drops startup stderr. */
+export function parallelFailureOutput(result: SingleResult): string {
+  if (result.stopReason === "aborted") return failureReason(result);
+  return getFinalOutput(result.messages) || result.errorMessage || result.stderr;
+}
+
+/**
  * Messages to keep after an agent_end. Each batch is one run's own messages, so an
  * in-place retry that produced no answer must not wipe the answer an earlier
  * attempt delivered: the answer is the product, whatever the next attempt did.

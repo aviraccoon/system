@@ -152,6 +152,44 @@ describe("BackgroundRuns", () => {
     expect(started.run.output).toBe("provider blew up");
   });
 
+  test("an aborted run names the user, not the child's startup stderr", async () => {
+    const { pi } = fakePi();
+    const runs = new BackgroundRuns(
+      pi,
+      spawnOf(
+        result({
+          stopReason: "aborted",
+          stderr: 'Warning: No models match pattern "llama.cpp/foo:bar"\n',
+        }),
+      ),
+    );
+    const started = runs.start(ctxFor(dir), startArgs());
+    if ("error" in started) throw new Error(started.error);
+    await started.run.settled;
+
+    expect(started.run.output).toBe("aborted by the user");
+  });
+
+  test("a silent failure keeps progress streamed before it stopped", async () => {
+    const { pi } = fakePi();
+    const spawn = ((...args: unknown[]) => {
+      const onUpdate = args[7] as
+        | ((partial: { content: unknown[]; details?: { results: SingleResult[] } }) => void)
+        | undefined;
+      onUpdate?.({
+        content: [],
+        details: { results: [result({ messages: assistant("progress before the failure") })] },
+      });
+      return Promise.resolve(result({ exitCode: 1, stopReason: "error", messages: [], stderr: "" }));
+    }) as unknown as typeof import("./rpc").runSingleAgent;
+    const runs = new BackgroundRuns(pi, spawn);
+    const started = runs.start(ctxFor(dir), startArgs());
+    if ("error" in started) throw new Error(started.error);
+    await started.run.settled;
+
+    expect(started.run.output).toBe("progress before the failure");
+  });
+
   test("wait returns the answer for a run that already finished", async () => {
     const { pi } = fakePi();
     const runs = new BackgroundRuns(pi, spawnOf(result({ messages: assistant("the answer") })));
