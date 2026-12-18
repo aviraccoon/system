@@ -724,6 +724,11 @@ export interface ClientHandlers {
   onRename?: (params: { textDocument: { uri: string }; position: Position }) => Promise<unknown>;
 }
 
+function exitStatus(code: number | null, signal: NodeJS.Signals | null): string {
+  if (signal) return `signal ${signal}`;
+  return `exit code ${code}`;
+}
+
 export async function createClient(
   name: string,
   config: ServerConfig,
@@ -735,6 +740,11 @@ export async function createClient(
   const pathMap = target?.pathMap ?? null;
   // The server's view of its root: container path when in a devcontainer, host cwd otherwise.
   const serverRoot = pathToServer(cwd, pathMap);
+  // Merge server defaults with project-specific .lsp/<server>.json settings
+  const projectSettings = await loadLspSettings(cwd, name);
+  const initOptions = projectSettings
+    ? deepMerge(config.initOptions ?? {}, projectSettings)
+    : (config.initOptions ?? {});
 
   let proc: ChildProcess;
   if (target) {
@@ -780,8 +790,45 @@ export async function createClient(
     // Keep only last 2KB
     if (stderrBuf.length > 2048) stderrBuf = stderrBuf.slice(-2048);
   });
+  const stderrTail = (): string => {
+    const tail = stderrBuf.trim();
+    return tail ? `\nstderr tail:\n${tail}` : "";
+  };
 
   const transport = createTransport(proc);
+
+  let activeClient: LspClient | undefined;
+  let failStartup: ((error: Error) => void) | null = null;
+  const startupFailed = new Promise<never>((_, reject) => {
+    failStartup = reject;
+  });
+  const rejectStartup = (error: Error) => {
+    if (!failStartup) return;
+    const reject = failStartup;
+    failStartup = null;
+    reject(error);
+  };
+
+  proc.on("error", (err: Error) => {
+    if (failStartup) {
+      rejectStartup(new Error(`LSP server failed to spawn: ${err.message}`));
+    } else if (activeClient) {
+      activeClient.dead = true;
+      transport.cleanup();
+    }
+  });
+  proc.on("close", (code, signal) => {
+    if (failStartup) {
+      rejectStartup(new Error(`LSP server exited during initialize (${exitStatus(code, signal)})`));
+    }
+  });
+  proc.on("exit", () => {
+    if (activeClient) {
+      activeClient.dead = true;
+      transport.cleanup();
+    }
+  });
+
   const diagnostics = new Map<string, Diagnostic[]>();
   let diagnosticsVersion = 0;
 
@@ -836,30 +883,34 @@ export async function createClient(
   });
 
   // Initialize
-  // Merge server defaults with project-specific .lsp/<server>.json settings
-  const projectSettings = await loadLspSettings(cwd, name);
-  const initOptions = projectSettings
-    ? deepMerge(config.initOptions ?? {}, projectSettings)
-    : (config.initOptions ?? {});
-
-  const initResult = (await Promise.race([
-    transport.request(
-      "initialize",
-      {
-        // Container servers can't see the host pid; some vscode-* servers crash
-        // monitoring it. Null is the safe value across all servers.
-        processId: target ? null : process.pid,
-        capabilities: CLIENT_CAPABILITIES,
-        rootUri: fileToUri(serverRoot),
-        workspaceFolders: [{ uri: fileToUri(serverRoot), name: path.basename(cwd) }],
-        initializationOptions: initOptions,
-      },
-      timeoutMs,
-    ),
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error(`LSP initialize timed out after ${timeoutMs}ms`)), timeoutMs),
-    ),
-  ])) as { capabilities: ServerCapabilities };
+  let initResult: { capabilities: ServerCapabilities };
+  try {
+    initResult = (await Promise.race([
+      transport.request(
+        "initialize",
+        {
+          // Container servers can't see the host pid; some vscode-* servers crash
+          // monitoring it. Null is the safe value across all servers.
+          processId: target ? null : process.pid,
+          capabilities: CLIENT_CAPABILITIES,
+          rootUri: fileToUri(serverRoot),
+          workspaceFolders: [{ uri: fileToUri(serverRoot), name: path.basename(cwd) }],
+          initializationOptions: initOptions,
+        },
+        timeoutMs,
+      ),
+      startupFailed,
+    ])) as { capabilities: ServerCapabilities };
+  } catch (err) {
+    failStartup = null;
+    transport.cleanup();
+    if (proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null) {
+      proc.kill();
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`${message}${stderrTail()}`);
+  }
+  failStartup = null;
 
   transport.notify("initialized", {});
 
@@ -978,11 +1029,7 @@ export async function createClient(
     },
   };
 
-  // Handle process exit
-  proc.on("exit", () => {
-    client.dead = true;
-    transport.cleanup();
-  });
+  activeClient = client;
 
   return client;
 }

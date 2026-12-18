@@ -1,8 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type Diagnostic, diagnosticsFromPullReport, findProjectRoot, type RootMarker } from "./client";
+import { createClient, type Diagnostic, diagnosticsFromPullReport, findProjectRoot, type RootMarker } from "./client";
 import { rootForServer } from "./client-mgmt";
 import type { DetectedServer } from "./servers";
 import type { EngineState } from "./state";
@@ -233,5 +233,165 @@ describe("diagnosticsFromPullReport", () => {
   test("non-diagnostic items are filtered out", () => {
     const items = [diag("ok"), { nope: true }, null];
     expect(diagnosticsFromPullReport({ kind: "full", items })).toEqual([diag("ok")]);
+  });
+});
+
+describe("createClient initialize failures", () => {
+  const dirs: string[] = [];
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  function makeDir(): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-client-"));
+    dirs.push(dir);
+    return dir;
+  }
+
+  function makeServer(dir: string, name: string, script: string, interpreter = "/bin/sh"): void {
+    const binDir = path.join(dir, "node_modules", ".bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const bin = path.join(binDir, name);
+    fs.writeFileSync(bin, `#!${interpreter}\n${script}\n`);
+    fs.chmodSync(bin, 0o755);
+  }
+
+  async function startError(dir: string, command: string, timeoutMs: number): Promise<Error> {
+    try {
+      await createClient("fake", { command, fileTypes: [".txt"], rootMarkers: [] }, dir, null, { timeoutMs });
+    } catch (err) {
+      return err as Error;
+    }
+    throw new Error("createClient unexpectedly succeeded");
+  }
+
+  const fakeLspScript = `
+let buffer = "";
+function send(msg) {
+  const body = JSON.stringify(msg);
+  process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\\r\\n\\r\\n" + body);
+}
+process.stdin.on("data", (chunk) => {
+  buffer += chunk.toString("utf8");
+  while (true) {
+    const headerEnd = buffer.indexOf("\\r\\n\\r\\n");
+    if (headerEnd === -1) break;
+    const match = /Content-Length:\\s*(\\d+)/i.exec(buffer.slice(0, headerEnd));
+    if (!match) break;
+    const length = Number(match[1]);
+    const start = headerEnd + 4;
+    if (Buffer.byteLength(buffer.slice(start), "utf8") < length) break;
+    const body = buffer.slice(start, start + length);
+    buffer = buffer.slice(start + length);
+    const msg = JSON.parse(body);
+    if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: {} } });
+    else if (msg.method === "shutdown") send({ jsonrpc: "2.0", id: msg.id, result: null });
+    else if (msg.method === "exit") process.exit(0);
+  }
+});
+`;
+
+  async function startFakeClient(dir: string) {
+    makeServer(dir, "fake-lsp", fakeLspScript, "/usr/bin/env node");
+    return createClient("fake", { command: "fake-lsp", fileTypes: [".txt"], rootMarkers: [] }, dir, null, {
+      timeoutMs: 5000,
+    });
+  }
+
+  test("fails immediately on exit during initialize with exit code and stderr", async () => {
+    const dir = makeDir();
+    makeServer(dir, "fake-lsp", 'echo "error: missing component" >&2\nexit 7');
+    const started = Date.now();
+    const error = await startError(dir, "fake-lsp", 5000);
+    expect(error.message).toContain("exited during initialize (exit code 7)");
+    expect(error.message).toContain("error: missing component");
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  test("fails immediately on signal during initialize with signal name and stderr", async () => {
+    const dir = makeDir();
+    makeServer(dir, "fake-lsp", 'echo "killed mid-start" >&2\nkill -TERM $$');
+    const started = Date.now();
+    const error = await startError(dir, "fake-lsp", 5000);
+    expect(error.message).toContain("exited during initialize (signal SIGTERM)");
+    expect(error.message).toContain("killed mid-start");
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  test("fails immediately when the server cannot be spawned", async () => {
+    const dir = makeDir();
+    const binDir = path.join(dir, "node_modules", ".bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const bin = path.join(binDir, "fake-lsp");
+    fs.writeFileSync(bin, "#!/bin/sh\nexit 0\n");
+    fs.chmodSync(bin, 0o644);
+    const started = Date.now();
+    const error = await startError(dir, "fake-lsp", 5000);
+    expect(error.message).toContain("failed to spawn");
+    expect(error.message).not.toContain("stderr tail");
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  test("initialize timeout includes stderr and kills the server", async () => {
+    const dir = makeDir();
+    const pidFile = path.join(dir, "server.pid");
+    makeServer(dir, "fake-lsp", `echo "still starting" >&2\necho $$ > "${pidFile}"\nexec sleep 5`);
+    const error = await startError(dir, "fake-lsp", 500);
+    expect(error.message).toContain("LSP request timed out: initialize (0.5s)");
+    expect(error.message).toContain("still starting");
+    const pid = Number(fs.readFileSync(pidFile, "utf-8").trim());
+    expect(Number.isInteger(pid)).toBe(true);
+    const deadline = Date.now() + 2000;
+    let alive = true;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        alive = false;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(alive).toBe(false);
+  });
+
+  test("successful initialize returns a live client", async () => {
+    const dir = makeDir();
+    const client = await startFakeClient(dir);
+    expect(client.dead).toBe(false);
+    expect(client.capabilities).toEqual({});
+    await client.shutdown();
+    expect(client.dead).toBe(true);
+  });
+
+  test("post-startup process error marks the client dead and rejects pending requests", async () => {
+    const dir = makeDir();
+    const client = await startFakeClient(dir);
+    const pending = client.request("workspace/symbol", { query: "x" }, 500);
+    client.proc.emit("error", new Error("transport failed"));
+    let error: Error | undefined;
+    try {
+      await pending;
+    } catch (err) {
+      error = err as Error;
+    }
+    expect(error?.message).toContain("LSP client shut down");
+    expect(client.dead).toBe(true);
+    client.proc.kill();
+  });
+
+  test("post-startup process exit marks the client dead and rejects pending requests", async () => {
+    const dir = makeDir();
+    const client = await startFakeClient(dir);
+    const pending = client.request("workspace/symbol", { query: "x" }, 1000);
+    client.proc.kill();
+    let error: Error | undefined;
+    try {
+      await pending;
+    } catch (err) {
+      error = err as Error;
+    }
+    expect(error?.message).toContain("LSP client shut down");
+    expect(client.dead).toBe(true);
   });
 });
