@@ -22,6 +22,12 @@ bun scripts/llm/bench/probes/turns.ts <model> --base-url http://127.0.0.1:8080/v
 
 One prompt per turn, each appended to the same conversation, so the report shows what a growing context costs. `--max-tokens 0` leaves the reply uncapped.
 
+```sh
+bun scripts/llm/bench/probes/content.ts <model> --base-url http://127.0.0.1:8080/v1 --api-key "$KEY" --repeats 2 --max-tokens 400
+```
+
+Runs fixed code, table and prose prompts and reports decode throughput per category, for comparing drafter settings; draft acceptance varies with content type. `--repeats` selects how many of the three prompts per category run (1–3, default 2).
+
 `--thinking` takes `omit`, `none`, `low`, `medium`, `high` or `xhigh`. `omit`, the default, sends no reasoning field at all; the rest ask for that level, in each spelling a server may read.
 
 `--body` takes a JSON object of request fields, merged last so it overrides anything the tool sets, for example `--body '{"chat_template_kwargs": {"enable_thinking": false}}'`. Setting `stream: false` there makes the reply arrive whole: the text and counts are still read, but `ttftMs` becomes the entire request rather than the wait for a first token.
@@ -39,3 +45,4 @@ One prompt per turn, each appended to the same conversation, so the report shows
 - **`timings` is llama.cpp only.** Token and cache counts are in the standard `usage` block; per-phase timings are not, and a proxy in front of an engine may drop them. The prefill rate comes from that block, so without it that column is a dash rather than a figure.
 - **Fixture text is seeded per length.** Drawing every length from one stream makes a short prompt a literal prefix of a long one, which the server answers from cache. The tool generates each sample fresh and warns when it detects a cache hit.
 - **A short reply understates decode.** The first tokens of a generation run slow while kernels spin up, so a few hundred tokens measure start-up as much as throughput.
+- **Content throughput does not predict turn growth.** Use `turns.ts` for context growth; these prompts hold context short.

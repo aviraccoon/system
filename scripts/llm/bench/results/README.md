@@ -43,6 +43,6 @@ A turn whose reply hit its cap has a decode rate over a length that was not its 
 
 A `seed` in the file fixes the fixture text. The same seed sends identical prompts to any model, which is what makes two quant runs comparable; it also means a second run on the same server can be served from its prompt cache, which the `cached` key records per sample.
 
-The record is keyed by `model`. A turn reports `promptTokens` (the whole prompt), `readTokens` (the part the server had to read) and `prefillRate` (the read divided by the time it took). A ttft sample carries the same count under `tokens` and its rate under `promptRate`, because it probes prompt sizes rather than a conversation.
+The record is keyed by `model`. A turn reports `promptTokens` (the whole prompt), `readTokens` (the part the server had to read) and `prefillRate` (the read divided by the time it took). A ttft sample carries the same count under `tokens` and its rate under `promptRate`, because it probes prompt sizes rather than a conversation. A content sample carries the same count and rate keys as a turn, plus `category` and `task`; `tasks` lists the selected prompts, and `repeats` and `maxTokens` record the prompt count per category and the reply cap.
 
 A record whose `failure` is set stopped there: its samples are what ran before the stop, and the string says which request ended it. `warmupFailure` means the throwaway first request failed, so the first sample carries start-up cost.
