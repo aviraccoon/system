@@ -30,6 +30,7 @@ let
   };
 
   zedSettings = {
+    cli_default_open_behavior = "new_window";
     git_panel = {
       group_by = "staging";
       tree_view = true;
