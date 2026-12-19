@@ -165,7 +165,7 @@ Standalone prose goes through `reviewer` (in pi, the plain `subagent` tool: a st
 
 ## Wrapping Up Sessions
 
-When Avi says "wrap up": finalize the journal (what was done, decisions, commit hashes), update TODO.md, and note unfinished work.
+When Avi says "wrap up": update the session's entries instead of creating a wrap-up entry: record each unit's outcome, commit hash, and thoughts in its own entry, and put only cross-unit session thoughts in the last unit's entry. Update TODO.md, and note unfinished work.
 
 **Add your own thoughts — this is the point of the journal, not an afterthought.** What worked well, what surprised you, what you'd do differently, what felt fragile or hacky, what you're uncertain about, what annoyed you, what clicked. The factual changelog is recoverable from git; the judgment, opinions, and half-formed doubts are not — that's what makes the journal worth writing. A wrap-up with no opinion or self-critique failed its purpose. Skim back through the session and ask: what would a future agent or Avi need to know that isn't in the code?
 
