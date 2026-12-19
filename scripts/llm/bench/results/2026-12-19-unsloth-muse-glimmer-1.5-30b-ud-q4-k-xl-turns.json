@@ -1,0 +1,126 @@
+{
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "chip": "Apple M4 Pro",
+    "memoryGb": 48,
+    "cores": 14,
+    "memory": {
+      "availableGb": 6.31,
+      "swapUsedGb": 3.68
+    }
+  },
+  "server": {
+    "quant": "UD-Q4_K_XL",
+    "contextLength": 1048576,
+    "fittedContextLength": 866816,
+    "nativeContextLength": 1048576,
+    "build": "unsloth-studio/v0.1.939-beta",
+    "slots": 1
+  },
+  "model": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+  "thinking": "low",
+  "note": "kv=q4_1 ctx=1048576 slots=1 checkpoints=4 cache=2048MiB ubatch=512 vision=mmproj-Q4_K_M spec=dflash-nmax15-adaptive",
+  "turns": 6,
+  "maxTokens": 512,
+  "tasks": [
+    "Write a detailed guide to designing a relational schema for a multi-tenant application, covering isolation strategies, indexing, migration ordering, and the failure modes of each choice.",
+    "Explain how a modern operating system schedules threads: cover run queues, priority inversion, wakeup preemption, and how a scheduler avoids starvation, with the tradeoffs of each policy.",
+    "Write a thorough walkthrough of implementing a binary search tree with deletion: the three cases, why the two-child case needs a successor, and where implementations usually go wrong.",
+    "Describe the full lifecycle of an HTTP request from a browser address bar to a rendered page, covering DNS, connection setup, TLS, caching layers, and what each step can fail on.",
+    "Write a long explanation of how garbage collectors work: tracing versus reference counting, generational collection, write barriers, and the pause-time tradeoffs a runtime designer faces.",
+    "Give a detailed account of how a distributed system reaches consensus, walking through leader election, log replication, commit rules, and the failure cases that motivated each rule."
+  ],
+  "results": [
+    {
+      "turn": 1,
+      "promptTokens": 185,
+      "readTokens": 40,
+      "cachedTokens": 145,
+      "totalTokens": 697,
+      "ttftMs": 995.6764169999999,
+      "prefillRate": 51.88477947023046,
+      "decodeRate": 15.263280689551413,
+      "stoppedAtBudget": true,
+      "memory": {
+        "availableGb": 6.35,
+        "swapUsedGb": 3.68
+      }
+    },
+    {
+      "turn": 2,
+      "promptTokens": 691,
+      "readTokens": 691,
+      "cachedTokens": 0,
+      "totalTokens": 1203,
+      "ttftMs": 6874.460749999998,
+      "prefillRate": 104.24808691182618,
+      "decodeRate": 14.743427857363598,
+      "stoppedAtBudget": true,
+      "memory": {
+        "availableGb": 6.27,
+        "swapUsedGb": 3.68
+      }
+    },
+    {
+      "turn": 3,
+      "promptTokens": 1157,
+      "readTokens": 471,
+      "cachedTokens": 686,
+      "totalTokens": 1669,
+      "ttftMs": 5230.592290999994,
+      "prefillRate": 95.08676010740967,
+      "decodeRate": 18.82392188197666,
+      "stoppedAtBudget": true,
+      "memory": {
+        "availableGb": 6.63,
+        "swapUsedGb": 3.68
+      }
+    },
+    {
+      "turn": 4,
+      "promptTokens": 1682,
+      "readTokens": 530,
+      "cachedTokens": 1152,
+      "totalTokens": 2194,
+      "ttftMs": 5932.845207999999,
+      "prefillRate": 93.85404739381478,
+      "decodeRate": 15.595256759117039,
+      "stoppedAtBudget": true,
+      "memory": {
+        "availableGb": 6.21,
+        "swapUsedGb": 3.68
+      }
+    },
+    {
+      "turn": 5,
+      "promptTokens": 2181,
+      "readTokens": 504,
+      "cachedTokens": 1677,
+      "totalTokens": 2693,
+      "ttftMs": 5599.803583000001,
+      "prefillRate": 96.91077670911001,
+      "decodeRate": 15.77459091253292,
+      "stoppedAtBudget": true,
+      "memory": {
+        "availableGb": 6.44,
+        "swapUsedGb": 3.68
+      }
+    },
+    {
+      "turn": 6,
+      "promptTokens": 2629,
+      "readTokens": 447,
+      "cachedTokens": 2182,
+      "totalTokens": 3141,
+      "ttftMs": 4463.826666999987,
+      "prefillRate": 106.89925904703736,
+      "decodeRate": 15.065978223204619,
+      "stoppedAtBudget": true,
+      "memory": {
+        "availableGb": 6.31,
+        "swapUsedGb": 3.68
+      }
+    }
+  ]
+}

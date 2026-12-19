@@ -1,0 +1,132 @@
+{
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "chip": "Apple M4 Pro",
+    "memoryGb": 48,
+    "cores": 14,
+    "memory": {
+      "availableGb": 7.38,
+      "swapUsedGb": 7.37
+    }
+  },
+  "server": {
+    "quant": "UD-Q4_K_XL",
+    "contextLength": 1048576,
+    "fittedContextLength": 1048576,
+    "nativeContextLength": 1048576,
+    "build": "unsloth-studio/v0.1.939-beta",
+    "slots": 1
+  },
+  "model": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+  "thinking": "low",
+  "note": "kv=q4_1 ctx=1048576 slots=1 checkpoints=4 cache=2048MiB ubatch=512 vision=mmproj-Q4_K_M spec=dflash-nmax15-adaptive",
+  "repeats": 2,
+  "maxTokens": 400,
+  "tasks": [
+    {
+      "category": "code",
+      "task": "lru-cache",
+      "prompt": "Write a Python implementation of an LRU cache using collections.OrderedDict, including get, put, delete, and at least four pytest unit tests with type annotations. Return only the code."
+    },
+    {
+      "category": "code",
+      "task": "csv-parser",
+      "prompt": "Write a Python module that parses CSV text into records with a header row, handles quoted fields and escaped quotes, validates row widths, and includes pytest tests and type annotations. Return only the code."
+    },
+    {
+      "category": "table",
+      "task": "countries",
+      "prompt": "Produce a markdown table of 20 European countries with columns country, capital, population, and area in km2. Return only the table."
+    },
+    {
+      "category": "table",
+      "task": "elements",
+      "prompt": "Produce a markdown table of 20 chemical elements with columns name, symbol, atomic number, and category. Return only the table."
+    },
+    {
+      "category": "prose",
+      "task": "scheduler",
+      "prompt": "Explain how a modern operating system schedules threads: cover run queues, priority inversion, wakeup preemption, and how a scheduler avoids starvation, with the tradeoffs of each policy."
+    },
+    {
+      "category": "prose",
+      "task": "http-request",
+      "prompt": "Describe the full lifecycle of an HTTP request from a browser address bar to a rendered page, covering DNS, connection setup, TLS, caching layers, and what each step can fail on."
+    }
+  ],
+  "results": [
+    {
+      "category": "code",
+      "task": "lru-cache",
+      "promptTokens": 190,
+      "readTokens": 45,
+      "cachedTokens": 145,
+      "totalTokens": 590,
+      "ttftMs": 1186.225625,
+      "prefillRate": 49.00172594968067,
+      "decodeRate": 18.11059555172908,
+      "stoppedAtBudget": true
+    },
+    {
+      "category": "code",
+      "task": "csv-parser",
+      "promptTokens": 191,
+      "readTokens": 46,
+      "cachedTokens": 145,
+      "totalTokens": 591,
+      "ttftMs": 1208.073916999998,
+      "prefillRate": 49.585636550219476,
+      "decodeRate": 23.43482806618442,
+      "stoppedAtBudget": true
+    },
+    {
+      "category": "table",
+      "task": "countries",
+      "promptTokens": 180,
+      "readTokens": 5,
+      "cachedTokens": 175,
+      "totalTokens": 580,
+      "ttftMs": 514.7271670000046,
+      "prefillRate": 21.14772957975232,
+      "decodeRate": 16.53071979477049,
+      "stoppedAtBudget": true
+    },
+    {
+      "category": "table",
+      "task": "elements",
+      "promptTokens": 178,
+      "readTokens": 33,
+      "cachedTokens": 145,
+      "totalTokens": 578,
+      "ttftMs": 894.5044170000037,
+      "prefillRate": 53.508972481794785,
+      "decodeRate": 27.17177012437316,
+      "stoppedAtBudget": true
+    },
+    {
+      "category": "prose",
+      "task": "scheduler",
+      "promptTokens": 189,
+      "readTokens": 5,
+      "cachedTokens": 184,
+      "totalTokens": 589,
+      "ttftMs": 522.856792000006,
+      "prefillRate": 21.843218117638834,
+      "decodeRate": 13.153190228821334,
+      "stoppedAtBudget": true
+    },
+    {
+      "category": "prose",
+      "task": "http-request",
+      "promptTokens": 189,
+      "readTokens": 44,
+      "cachedTokens": 145,
+      "totalTokens": 589,
+      "ttftMs": 1194.7935829999915,
+      "prefillRate": 47.806808341418844,
+      "decodeRate": 14.468733664881283,
+      "stoppedAtBudget": true
+    }
+  ]
+}

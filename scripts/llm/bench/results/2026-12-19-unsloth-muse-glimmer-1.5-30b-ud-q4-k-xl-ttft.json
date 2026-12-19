@@ -1,0 +1,64 @@
+{
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "chip": "Apple M4 Pro",
+    "memoryGb": 48,
+    "cores": 14,
+    "memory": {
+      "availableGb": 6.52,
+      "swapUsedGb": 3.67
+    }
+  },
+  "server": {
+    "quant": "UD-Q4_K_XL",
+    "contextLength": 1048576,
+    "fittedContextLength": 866816,
+    "nativeContextLength": 1048576,
+    "build": "unsloth-studio/v0.1.939-beta",
+    "slots": 1
+  },
+  "model": "unsloth/Muse-Glimmer-1.5-30B-GGUF",
+  "thinking": "low",
+  "note": "kv=q4_1 ctx=1048576 slots=1 checkpoints=4 cache=2048MiB ubatch=512 vision=mmproj-Q4_K_M spec=dflash-nmax15-adaptive",
+  "lengths": [
+    500,
+    2000
+  ],
+  "repeats": 2,
+  "seed": 20261213,
+  "samples": [
+    {
+      "words": 500,
+      "tokens": 1478,
+      "ttftMs": 12717.51325,
+      "promptRate": 106.45632451593319,
+      "cached": 145,
+      "wallMs": 12720.388165999999
+    },
+    {
+      "words": 500,
+      "tokens": 1483,
+      "ttftMs": 12692.328708000001,
+      "promptRate": 107.02321875929856,
+      "cached": 145,
+      "wallMs": 12695.217250000002
+    },
+    {
+      "words": 2000,
+      "tokens": 6435,
+      "ttftMs": 60644.40579199999,
+      "promptRate": 104.06959605427656,
+      "cached": 145,
+      "wallMs": 60824.065292
+    },
+    {
+      "words": 2000,
+      "tokens": 6415,
+      "ttftMs": 61820.03491699998,
+      "promptRate": 101.77932829376857,
+      "cached": 145,
+      "wallMs": 62179.978124999994
+    }
+  ]
+}

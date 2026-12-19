@@ -1,0 +1,81 @@
+{
+  "machine": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "chip": "Apple M4 Pro",
+    "memoryGb": 48,
+    "cores": 14,
+    "memory": {
+      "availableGb": 2.29,
+      "swapUsedGb": 10.54
+    }
+  },
+  "server": {
+    "quant": "UD-IQ4_XS",
+    "contextLength": 350000,
+    "fittedContextLength": 8192,
+    "nativeContextLength": 1048576,
+    "build": "unsloth-studio/v0.1.939-beta",
+    "slots": 4
+  },
+  "model": "unsloth/Qwen4-35B-A3B-GGUF",
+  "thinking": "none",
+  "note": "kv=f16 checkpoints=9 cram=8GiB spec-draft-max=3 requested-ctx=350000 fit=on lookup-table=streamed",
+  "lengths": [
+    500,
+    2000,
+    8000
+  ],
+  "repeats": 2,
+  "seed": 20261213,
+  "samples": [
+    {
+      "words": 500,
+      "tokens": 2261,
+      "ttftMs": 4553.79425,
+      "promptRate": 498.3598868121323,
+      "cached": 0,
+      "wallMs": 4608.507624999999
+    },
+    {
+      "words": 500,
+      "tokens": 2248,
+      "ttftMs": 3970.200959,
+      "promptRate": 568.2614175414545,
+      "cached": 13,
+      "wallMs": 4020.4781249999996
+    },
+    {
+      "words": 2000,
+      "tokens": 10279,
+      "ttftMs": 18739.569874999997,
+      "promptRate": 549.2059168482259,
+      "cached": 0,
+      "wallMs": 18787.896333999997
+    },
+    {
+      "words": 2000,
+      "tokens": 10239,
+      "ttftMs": 18940.9835,
+      "promptRate": 542.7879548678627,
+      "cached": 0,
+      "wallMs": 18990.296250000003
+    },
+    {
+      "words": 8000,
+      "tokens": 44125,
+      "ttftMs": 83551.465875,
+      "promptRate": 528.8720955468178,
+      "cached": 0,
+      "wallMs": 83614.860125
+    },
+    {
+      "words": 8000,
+      "tokens": 44214,
+      "ttftMs": 84367.100042,
+      "promptRate": 526.2548238835278,
+      "cached": 0,
+      "wallMs": 84419.292625
+    }
+  ]
+}
