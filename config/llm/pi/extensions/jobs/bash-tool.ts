@@ -141,6 +141,8 @@ export function createJobBashTool(options: JobToolOptions) {
   return {
     name: "bash",
     label: "bash",
+    // A shell call must not run beside an edit in the same assistant message.
+    executionMode: "sequential" as const,
     description:
       "Run a shell command in the current working directory. Returns stdout and stderr, truncated to the last 2000 lines or 50KB. A command still running after the foreground window becomes a background job: the call returns with a job id, its completion arrives as a message, and its output is readable with /jobs. `timeout` is the command's total budget in seconds, not a wait limit.",
     parameters: bashJobParameters,

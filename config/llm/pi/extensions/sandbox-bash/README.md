@@ -39,15 +39,17 @@ writable either.
 ## Behaviour
 
 - **Subagent**, opted in with `extensions: sandbox-bash`: the confined shell replaces
-  `bash`, and the gate stops confirming it.
+  `bash`, is registered with `executionMode: "sequential"` so a message containing it runs its
+  tool calls one at a time in source order, and the gate stops confirming it.
+- **Codemode**: tool calls made inside a codemode script are not covered.
 - **Main session**: a second tool, `bash_readonly`, with the unrestricted `bash` left
   in place. Nothing to configure.
 - **Local daemons**: no unix socket on this machine is reachable, so any client that
   talks to a daemon fails. `nix eval --expr` still works (host-side eval); `nix build`,
   `nix flake` and `nix-instantiate` do not, and `tmux ls` fails the same way. Docker
   commands need the unrestricted `bash`.
-- **Off macOS, or when the profile fails its boundary probe**: nothing is registered,
-  and the gate keeps confirming `bash`.
+- **Off macOS, or when the profile fails its boundary probe**: this extension registers
+  nothing, and the gate keeps confirming `bash`.
 - **Which commands run is not restricted** — only what they can touch.
 - **A refusal names itself**: when a failed command reports a denied lookup, or
   the kernel log records a blocked network operation, the result carries a
@@ -66,6 +68,7 @@ writable either.
 |------|---------|
 | `index.ts` | Activation, boundary probe, tool registration |
 | `index.test.ts` | Session wiring tests for the tool result hint |
+| `sequential.test.ts` | Session pin that patch and bash in one message run in order |
 | `log-watch.ts` | Kernel sandbox-violation log watcher and per-call tag routing |
 | `log-watch.test.ts` | Tests for the watcher |
 | `profile.test.ts` | Tests for the Seatbelt profile |

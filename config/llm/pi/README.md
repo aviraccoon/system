@@ -22,6 +22,7 @@ Custom extensions and configuration for [pi](https://github.com/badlogic/pi-mono
 | **review-gate** | The `review` tool and `/review-gate`: dispatch the reviewer and record the tree, message and classifier verdict a staged commit is checked against; a path-scoped round records nothing |
 | **router** | `/router`: pick a route across the configured LLM routers in a ranked, searchable dialog, applying it to the session; an endpoint-pinned route records a session pin restored on reload and resume, and a source may register its own pi provider |
 | **sandbox-bash** | Read-only Seatbelt shell -- `bash_readonly` in the main session, `bash` replaced in agents that opt in |
+| **sequential-bash** | `bash` fallback with sequential execution mode for subagents where `sandbox-bash` does not register `bash` |
 | **sidecar** | `/sidecar-models` command -- pick models for sidecar roles (explain, draft, vision) |
 | **stats** | Live throughput readouts in the footer, per-message annotations, `/stats` totals |
 | **subagent** | Delegate tasks to specialized agents with isolated context (single/parallel/chain) |

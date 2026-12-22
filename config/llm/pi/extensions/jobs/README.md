@@ -78,6 +78,10 @@ nothing selected it opens the directory holding all of them.
 - Killing a job kills the local process. An `ssh` command takes its remote command with it. A `docker exec`
   does not: the container-side process keeps running after the client it was started from is gone.
 - In a subagent this extension leaves `bash` unregistered, so `sandbox-bash` owns the name wherever it confines it.
+- `bash` is registered with `executionMode: "sequential"`: a message containing it runs its tool calls one
+  at a time in source order, so a shell call does not run alongside an edit in the same message. Parallel
+  `bash` calls are serialized too. `bash_readonly` is not marked sequential, so a message without `bash`
+  runs its calls in parallel. Tool calls made inside a codemode script are not covered.
 - The permission gate approves a command once, when it starts. A promoted job's later effects are not
   classified again.
 - If pi exits first the job keeps running: the budget dies with pi, the job records its own exit, and a finished record

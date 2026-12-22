@@ -589,7 +589,13 @@ export function attemptSpec(input: AttemptSpecInput): AttemptSpec {
   if (input.agent.tools && input.agent.tools.length > 0) args.push("--tools", input.agent.tools.join(","));
   args.push("--no-extensions");
   const agentExtDir = input.agentExtDir ?? path.join(os.homedir(), ".pi", "agent", "extensions");
-  args.push(...extensionArgs(childExtensionNames(input.agent.extensions), agentExtDir, input.defaultCwd));
+  args.push(
+    ...extensionArgs(
+      childExtensionNames(input.agent.extensions, agentExtDir, input.defaultCwd),
+      agentExtDir,
+      input.defaultCwd,
+    ),
+  );
   return {
     args,
     env: childEnvironment(input.parentEnv ?? process.env, input.target),

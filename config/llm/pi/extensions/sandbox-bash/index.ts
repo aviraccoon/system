@@ -167,7 +167,8 @@ export default function sandboxBash(pi: ExtensionAPI) {
   });
 
   if (mode === "override") {
-    pi.registerTool({ ...tool, execute });
+    // A shell call must not run beside an edit in the same assistant message.
+    pi.registerTool({ ...tool, execute, executionMode: "sequential" });
     process.env[BASH_SANDBOX_ENV] = confinedTool;
     return;
   }

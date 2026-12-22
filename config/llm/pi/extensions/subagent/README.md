@@ -87,13 +87,15 @@ only add the sandbox.
 - `instructions` is the worker's system prompt.
 - `bash` picks the shell. `"sandboxed"` (default) runs the kernel-confined shell: reads almost
   anywhere (most dot-entries under `$HOME` and credential paths are denied), writes only to the
-  temp directory, no network. `"normal"` keeps the built-in shell; the gate decides what runs, and
-  under its default mode that is nothing.
+  temp directory, no network. `"normal"` keeps the built-in shell registered with
+  `executionMode: "sequential"`, so an edit and a shell call in one message run in source order; the
+  gate decides what runs, and under its default mode that is nothing.
 
 A worker is single mode only: pass `task` and no `agent`, `tasks` or `chain`. Its model comes from
 the `subagent` role; with no such role, pi's default. It loads `agents-loader`, `permission-gate`,
-and `router` like every child, and it gets the built-in tool set, so, unlike an agent file, it cannot
-narrow them.
+and `router` like every child, plus `sequential-bash`; a sandboxed worker also loads `sandbox-bash`,
+which takes `bash` when active while `sequential-bash` fills in when it is absent or declines. A
+worker gets the built-in tool set, so, unlike an agent file, it cannot narrow them.
 
 ## Route auto-pick
 

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import sequentialBash from "../sequential-bash/index";
 import { BASH_SANDBOX_ENV } from "../shared/sandbox";
 import { createHarness, type Harness, type ScriptedResponse } from "../shared/testing/session-harness";
 import sandboxBash from "./index";
@@ -33,7 +34,7 @@ async function runSession(
   delete process.env[BASH_SANDBOX_ENV];
   let harness: Harness | undefined;
   try {
-    harness = await createHarness({ tools, extensions: [webTools, sandboxBash], responses });
+    harness = await createHarness({ tools, extensions: [webTools, sandboxBash, sequentialBash], responses });
     await body(harness);
   } finally {
     await harness?.cleanup();
@@ -53,6 +54,7 @@ test.skipIf(!nestable())(
     ];
     await runSession("1", ["bash", "web_fetch"], responses, async (harness) => {
       await harness.run("check the network");
+      expect(harness.session.resourceLoader.getExtensions().errors).toEqual([]);
       const results = harness.toolResults();
       expect(results.map((result) => result.toolName)).toEqual(["bash"]);
       const [result] = results;

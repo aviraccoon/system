@@ -8,10 +8,13 @@ import {
   childExtensionNames,
   DEFAULT_SUBAGENT_EXTENSIONS,
   extensionArgs,
+  SEQUENTIAL_BASH_EXTENSION,
   spawnOptions,
 } from "./spawn";
 
 let dir = "";
+const MISSING_EXT_DIR = "/nonexistent/subagent-extensions";
+const MISSING_CWD = "/nonexistent/subagent-cwd";
 afterEach(() => {
   if (dir) rmSync(dir, { recursive: true, force: true });
   dir = "";
@@ -23,13 +26,67 @@ describe("child extensions and environment", () => {
   });
 
   test("extension names keep defaults first, add agent extensions, and dedupe", () => {
-    expect(childExtensionNames()).toEqual(["agents-loader", "permission-gate", "router"]);
-    expect(childExtensionNames(["router", "web-search"])).toEqual([
+    expect(childExtensionNames([], MISSING_EXT_DIR, MISSING_CWD)).toEqual([
+      "agents-loader",
+      "permission-gate",
+      "router",
+      SEQUENTIAL_BASH_EXTENSION,
+    ]);
+    expect(childExtensionNames(["router", "web-search"], MISSING_EXT_DIR, MISSING_CWD)).toEqual([
       "agents-loader",
       "permission-gate",
       "router",
       "web-search",
+      SEQUENTIAL_BASH_EXTENSION,
     ]);
+  });
+
+  test("agent extensions load before sequential-bash so sandbox-bash keeps bash", () => {
+    expect(childExtensionNames(["sandbox-bash"], MISSING_EXT_DIR, MISSING_CWD)).toEqual([
+      "agents-loader",
+      "permission-gate",
+      "router",
+      "sandbox-bash",
+      SEQUENTIAL_BASH_EXTENSION,
+    ]);
+    expect(childExtensionNames([SEQUENTIAL_BASH_EXTENSION, "sandbox-bash"], MISSING_EXT_DIR, MISSING_CWD)).toEqual([
+      "agents-loader",
+      "permission-gate",
+      "router",
+      "sandbox-bash",
+      SEQUENTIAL_BASH_EXTENSION,
+    ]);
+    expect(childExtensionNames(["/opt/extensions/sandbox-bash/index.ts"], MISSING_EXT_DIR, MISSING_CWD)).toEqual([
+      "agents-loader",
+      "permission-gate",
+      "router",
+      "/opt/extensions/sandbox-bash/index.ts",
+      SEQUENTIAL_BASH_EXTENSION,
+    ]);
+  });
+
+  test("a path-form sequential-bash entry is dropped before the canonical one is appended", () => {
+    dir = mkdtempSync(join(tmpdir(), "subagent-spawn-"));
+    const agentExtDir = join(dir, "extensions");
+    for (const ext of ["sequential-bash", "sandbox-bash"]) {
+      mkdirSync(join(agentExtDir, ext), { recursive: true });
+      writeFileSync(join(agentExtDir, ext, "index.ts"), "");
+    }
+    mkdirSync(join(agentExtDir, "sequential-bash", "index"), { recursive: true });
+    writeFileSync(join(agentExtDir, "sequential-bash", "index", "index.ts"), "");
+    writeFileSync(join(agentExtDir, "sequential-bash.ts"), "");
+    const elsewhere = join(dir, "elsewhere", "sequential-bash");
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, "index.ts"), "");
+    const expected = ["agents-loader", "permission-gate", "router", "sandbox-bash", SEQUENTIAL_BASH_EXTENSION];
+    for (const entry of [
+      join(agentExtDir, "sequential-bash", "index.ts"),
+      join(elsewhere, "index.ts"),
+      "sequential-bash/index",
+      "sequential-bash.ts",
+    ]) {
+      expect(childExtensionNames([entry, "sandbox-bash"], agentExtDir, dir)).toEqual(expected);
+    }
   });
 
   test("extension arguments resolve directories and files and include router", () => {
@@ -41,8 +98,10 @@ describe("child extensions and environment", () => {
     writeFileSync(join(agentExtDir, "agents-loader", "index.ts"), "");
     mkdirSync(join(agentExtDir, "permission-gate"), { recursive: true });
     writeFileSync(join(agentExtDir, "permission-gate", "index.ts"), "");
+    mkdirSync(join(agentExtDir, "sequential-bash"), { recursive: true });
+    writeFileSync(join(agentExtDir, "sequential-bash", "index.ts"), "");
     writeFileSync(join(agentExtDir, "custom.ts"), "");
-    const args = extensionArgs(childExtensionNames(["custom", "router"]), agentExtDir, dir);
+    const args = extensionArgs(childExtensionNames(["custom", "router"], agentExtDir, dir), agentExtDir, dir);
     expect(args).toEqual([
       "--extension",
       join(agentExtDir, "agents-loader"),
@@ -52,6 +111,8 @@ describe("child extensions and environment", () => {
       join(agentExtDir, "router"),
       "--extension",
       join(agentExtDir, "custom.ts"),
+      "--extension",
+      join(agentExtDir, "sequential-bash"),
     ]);
   });
 
@@ -82,7 +143,7 @@ describe("child extensions and environment", () => {
   test("attempt spec carries routed pin into env, router into args, and route into result/live", () => {
     dir = mkdtempSync(join(tmpdir(), "subagent-attempt-"));
     const agentExtDir = join(dir, "extensions");
-    for (const ext of ["router", "agents-loader", "permission-gate"]) {
+    for (const ext of ["router", "agents-loader", "permission-gate", "sequential-bash"]) {
       mkdirSync(join(agentExtDir, ext), { recursive: true });
       writeFileSync(join(agentExtDir, ext, "index.ts"), "");
     }
@@ -111,6 +172,7 @@ describe("child extensions and environment", () => {
     expect(spec.args).toContain("--tools");
     expect(spec.args).toContain("read");
     expect(spec.args).toContain(join(agentExtDir, "router"));
+    expect(spec.args).toContain(join(agentExtDir, "sequential-bash"));
     expect(JSON.parse(spec.env.PI_ROUTER_PIN ?? "{}")).toEqual(pin);
     expect(spec.result.route).toEqual(route);
     expect(spec.live.route).toEqual(route);
