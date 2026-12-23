@@ -17,7 +17,7 @@ Use this when updating an existing AGENTS.md file.
 - [ ] No generic advice that applies to all projects?
   - Remove: "write tests", "use meaningful names", "handle errors"
 - [ ] No marketing language ("comprehensive", "robust", "cutting-edge")?
-- [ ] Concise - no unnecessary explanation?
+- [ ] Each rule trimmed to the fewest words that keep its meaning?
 
 ## @-mention Audit
 

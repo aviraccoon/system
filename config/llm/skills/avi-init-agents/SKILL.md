@@ -106,7 +106,7 @@ If found (`.cursorrules`, copilot instructions, etc.):
 ```
 
 **Principles:**
-- Keep it minimal - if it can be @-mentioned, don't inline it
+- Least words possible - if it can be @-mentioned, don't inline it; trim each rule to the fewest words that keep its meaning
 - Prescriptive, not prohibitive - say what to do, not what to avoid
 - LLM-focused - human docs go in README/docs
 - No generic advice ("write tests", "use meaningful names")
@@ -154,6 +154,7 @@ Quick checks:
 3. Is there stale content that no longer applies?
 4. Are there missing sections based on current project state?
 5. Are the personal instruction files current, and covered by an ignore rule or a `meta.json` declaration?
+6. Is each rule trimmed to the fewest words that keep its meaning?
 
 ## Reframing Negatives
 
