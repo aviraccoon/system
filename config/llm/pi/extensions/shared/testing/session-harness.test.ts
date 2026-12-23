@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ExtensionAPI, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { createHarness, HARNESS_ROOT_PREFIX, type Harness, plain } from "./session-harness";
+import { createHarness, type Harness, plain } from "./session-harness";
 
 let harness: Harness | undefined;
 
@@ -464,11 +464,19 @@ describe("isolation", () => {
   });
 
   test("an empty response list is refused, and the half-built harness leaves no root", async () => {
-    const roots = () => readdirSync(tmpdir()).filter((name) => name.startsWith(HARNESS_ROOT_PREFIX));
-    const rootsBefore = roots();
-    const failure = await createHarness({ responses: [] }).catch((error: Error) => error.message);
-    expect(failure).toContain("at least one scripted response");
-    expect(roots()).toEqual(rootsBefore);
+    // A scratch TMPDIR keeps the check to this process's harness root while other test files run.
+    const scratch = mkdtempSync(join(tmpdir(), "harness-root-check-"));
+    const previous = process.env.TMPDIR;
+    process.env.TMPDIR = scratch;
+    try {
+      const failure = await createHarness({ responses: [] }).catch((error: Error) => error.message);
+      expect(failure).toContain("at least one scripted response");
+      expect(readdirSync(scratch)).toEqual([]);
+    } finally {
+      if (previous === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = previous;
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 
   test("cleanup can be called twice", async () => {

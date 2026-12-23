@@ -58,10 +58,11 @@ run = """
 #!/usr/bin/env bash
 set -euo pipefail
 # One root tsconfig covers every tree; tests run from the repo root unless a directory is given.
+# web-search-core is a symlink to the MCP providers; --parallel would run its tests twice.
 echo "==> tsc --noEmit"
 tsc --noEmit
-echo "==> bun test ${1:-.}"
-bun test "${1:-.}"
+echo "==> bun test --parallel ${1:-.}"
+bun test --parallel --path-ignore-patterns="config/llm/pi/extensions/web-search-core/**" "${1:-.}"
 """
 
 [tasks.deps-check]

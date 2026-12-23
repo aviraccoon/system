@@ -1,7 +1,7 @@
 # Review-gate git hooks.
 #
 # The scripts live in this directory as plain POSIX shell so the same bytes can
-# be run by `hooks.test.ts`. Deployment copies them into the store and puts a
+# be run by the hook tests. Deployment copies them into the store and puts a
 # wrapper in front of each that pins PATH; the store copy is what git executes,
 # so an agent cannot edit the active hooks.
 { pkgs, lib, ... }:

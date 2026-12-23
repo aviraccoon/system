@@ -67,8 +67,8 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { theme } from "@earendil-works/pi-coding-agent/modes/interactive/theme/theme";
 
-/** Prefix of every temp root the harness creates; a test can look for leftovers without copying it. */
-export const HARNESS_ROOT_PREFIX = "pi-harness-";
+/** Prefix of every temp root the harness creates. */
+const HARNESS_ROOT_PREFIX = "pi-harness-";
 
 const FAUX_PROVIDER = "faux";
 const FAUX_MODEL_ID = "faux-1";

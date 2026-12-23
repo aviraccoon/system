@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -265,6 +265,20 @@ describe("createClient initialize failures", () => {
     throw new Error("createClient unexpectedly succeeded");
   }
 
+  function waitForFile(file: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      let watcher: fs.FSWatcher | undefined;
+      const check = () => {
+        if (!fs.existsSync(file)) return;
+        watcher?.close();
+        resolve();
+      };
+      watcher = fs.watch(path.dirname(file), check);
+      watcher.on("error", reject);
+      check();
+    });
+  }
+
   const fakeLspScript = `
 let buffer = "";
 function send(msg) {
@@ -336,7 +350,21 @@ process.stdin.on("data", (chunk) => {
     const dir = makeDir();
     const pidFile = path.join(dir, "server.pid");
     makeServer(dir, "fake-lsp", `echo "still starting" >&2\necho $$ > "${pidFile}"\nexec sleep 5`);
-    const error = await startError(dir, "fake-lsp", 500);
+    // Fake timers hold the initialize timeout until the fake server has written
+    // its stderr and pid: under load process startup can outlast the timeout.
+    jest.useFakeTimers();
+    let error: Error;
+    try {
+      const started = startError(dir, "fake-lsp", 500);
+      await waitForFile(pidFile);
+      // The server wrote stderr before the pid file; let the pipe read land.
+      await new Promise((resolve) => setImmediate(resolve));
+      await new Promise((resolve) => setImmediate(resolve));
+      jest.advanceTimersByTime(500);
+      error = await started;
+    } finally {
+      jest.useRealTimers();
+    }
     expect(error.message).toContain("LSP request timed out: initialize (0.5s)");
     expect(error.message).toContain("still starting");
     const pid = Number(fs.readFileSync(pidFile, "utf-8").trim());
