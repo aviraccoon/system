@@ -1,0 +1,61 @@
+entry = [
+  "config/cli/harvest/harvest.ts",
+  "config/cli/raccache/raccache.ts",
+  "config/cli/session-span/session-span.ts",
+  "config/llm/pi/extensions/*/index.ts",
+  "config/llm/pi/extensions/policy-guard/calibrate.ts",
+  "config/llm/pi/extensions/shared/journal-context.ts",
+  "config/llm/mcp/web-search/index.ts",
+  "config/llm/opencode-journal-plugin/index.ts",
+  "config/llm/skills/mobile-devtools/scripts/mobile.ts",
+  "config/llm/pi/benchmarks/advisory.ts",
+  "config/llm/pi/benchmarks/draft.ts",
+  "config/llm/pi/benchmarks/explain.ts",
+  "config/llm/pi/benchmarks/factors.ts",
+  "config/llm/pi/benchmarks/jev.ts",
+  "config/llm/pi/benchmarks/message.ts",
+  "config/llm/pi/benchmarks/policy.ts",
+  "config/llm/pi/benchmarks/verdict.ts",
+  "scripts/check-deps.ts",
+  "scripts/update-deps.ts",
+  "scripts/model-scan.ts",
+  "scripts/patch-usage-audit.ts",
+  "scripts/discourse-user-api-key.ts",
+  "scripts/llm/bench-sweep.ts",
+  "scripts/llm/gate-report.ts",
+  "scripts/llm/session-report.ts",
+  "scripts/llm/bench/probes/ttft.ts",
+  "scripts/llm/bench/probes/turns.ts",
+  "scripts/llm/bench/probes/content.ts",
+]
+
+ignoreDependencies = [
+  "@earendil-works/pi-ai",
+  "@earendil-works/pi-coding-agent",
+  "@earendil-works/pi-tui",
+  "@opencode-ai/plugin",
+  "typebox",
+]
+
+ignoreBinaries = [
+  "agent-browser",
+  "claude",
+  "harvest",
+  "ioreg",
+  "ip",
+  "llm-key",
+  "op",
+  "pandoc",
+  "sysctl",
+  "tirith",
+  "tmux",
+  "xattr",
+]
+
+ignoreUnresolvedImports = [
+  "__HOME__/system/config/llm/pi/extensions/shared/journal-context",
+  "@earendil-works/pi-coding-agent/dist/core/tools/edit-diff.js",
+]
+
+[typeAware]
+enabled = true
