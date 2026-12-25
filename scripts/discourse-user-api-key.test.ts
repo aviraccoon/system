@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
 
 async function run(...args: string[]): Promise<{ code: number; stderr: string }> {
+  // Bun's test workers set FORCE_COLOR=1 when their output is a TTY; keep the
+  // spawned CLI plain so its piped stderr matches the exact assertions.
   const proc = Bun.spawn([process.execPath, join(import.meta.dir, "discourse-user-api-key.ts"), ...args], {
     stdout: "pipe",
     stderr: "pipe",
+    env: { ...process.env, FORCE_COLOR: "0" },
   });
   const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
   return { code, stderr };
