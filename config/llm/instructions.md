@@ -54,7 +54,7 @@ If it's not on screen, Avi forgets it. Keep everything visible, stay in one lane
 
 ## Available CLI Tools
 
-CLI tools are installed via Nix — full list in `~/system/modules/home-manager/default.nix`. Check `which` first; if a tool is missing, try `nix shell nixpkgs#<pkg>` ad-hoc, and suggest adding to `~/system` if it'll be useful again.
+CLI tools are installed via Nix — full list in `~/system/modules/home-manager/packages/`. Check `which` first; if a tool is missing, try `nix shell nixpkgs#<pkg>` ad-hoc, and suggest adding to `~/system` if it'll be useful again.
 
 On macOS, GNU variants are `gsed`/`gawk`/`ggrep`/`gfind`/`gdate`. BSD `sed` is the worst offender: `sed -i 's/foo/bar/'` on macOS treats the script as the backup-suffix argument and errors (BSD `-i` requires an explicit suffix, e.g. `sed -i ''`); use `gsed -i` or `perl -i -pe 's/.../.../'` for portable in-place edits.
 

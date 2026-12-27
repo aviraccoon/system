@@ -1,9 +1,15 @@
 # Git configuration with 1Password SSH signing
 {
   config,
+  lib,
+  pkgs,
   pkgs-unstable,
   ...
 }:
+let
+  isDarwin = pkgs.stdenvNoCC.hostPlatform.isDarwin;
+  signed = config.my._1password.enable && isDarwin;
+in
 {
   programs.git = {
     enable = true;
@@ -15,15 +21,14 @@
       user = {
         name = "aviraccoon";
         email = "368677+aviraccoon@users.noreply.github.com";
+      }
+      // lib.optionalAttrs signed {
         signingkey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHwxJ/uQQtFgsmDDiUfMTDjlLl/aSihCeAuGukVKBVEA";
       };
       init.defaultBranch = "main";
       pull.rebase = true;
       rebase.autoStash = true;
       push.autoSetupRemote = true;
-      gpg.format = "ssh";
-      "gpg.ssh".program = "/Applications/1Password.app/Contents/MacOS/op-ssh-sign";
-      commit.gpgsign = true;
       merge.conflictStyle = "zdiff3";
       diff.algorithm = "histogram";
       rerere.enabled = true;
@@ -44,6 +49,11 @@
         navigate = true; # n/N to jump between diff sections
         pager = "less --mouse";
       };
+    }
+    // lib.optionalAttrs signed {
+      gpg.format = "ssh";
+      "gpg.ssh".program = "/Applications/1Password.app/Contents/MacOS/op-ssh-sign";
+      commit.gpgsign = true;
     };
 
     ignores = [

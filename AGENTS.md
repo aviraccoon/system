@@ -18,7 +18,7 @@ mise cpu              # Check custom packages for upstream updates
 
 | Task | Location |
 |------|----------|
-| Add nixpkgs packages | `modules/home-manager/default.nix` |
+| Add nixpkgs packages | `modules/home-manager/packages/` |
 | Add Homebrew casks/brews | `modules/darwin/brew.nix` |
 | Add custom package | `packages/` (see @docs/custom-packages.md) |
 | Add a CLI or script's arguments | `config/shared/cli.ts` (one spec per tool: flags, commands, help, dispatch) |

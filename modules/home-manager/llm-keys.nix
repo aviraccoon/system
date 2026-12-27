@@ -1,4 +1,9 @@
-{ pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   llm-key = pkgs.writeShellApplication {
     name = "llm-key";
@@ -8,7 +13,7 @@ let
   llm-key-checked = pkgs.runCommand "llm-key-checked" { } ''
     mkdir -p stub "$out/bin"
     cat > stub/op <<'STUB'
-    #!/usr/bin/env bash
+    #!${pkgs.bash}/bin/bash
     printf '%s\n' "$*" >> "$OP_LOG"
     [[ "''${FAKE_RC:-0}" == 0 ]] || exit "$FAKE_RC"
     printf '%s\n' "''${FAKE_VALUE:-}"
@@ -78,5 +83,7 @@ let
   '';
 in
 {
-  home.packages = [ llm-key-checked ];
+  config = lib.mkIf config.my.llm.enable {
+    home.packages = [ llm-key-checked ];
+  };
 }

@@ -1,13 +1,12 @@
 # Forepaw stable package and local-dev wrapper
 {
+  config,
   lib,
   pkgs,
   forepawStable,
   ...
 }:
 let
-  isDarwin = pkgs.stdenvNoCC.hostPlatform.isDarwin;
-
   forepaw-stable = pkgs.runCommand "forepaw-stable-${forepawStable.version}" { } ''
     mkdir -p $out/bin
     ln -s ${forepawStable}/bin/forepaw $out/bin/forepaw-stable
@@ -31,19 +30,19 @@ let
         export HOME=$PWD/home
         mkdir -p "$HOME" "$PWD/stubs"
         cat > "$PWD/stubs/stable" <<'EOF'
-        #!/usr/bin/env bash
+        #!${pkgs.bash}/bin/bash
         printf 'stable'
         printf '[%s]' "$@"
         echo
         EOF
         cat > "$PWD/stubs/release" <<'EOF'
-        #!/usr/bin/env bash
+        #!${pkgs.bash}/bin/bash
         printf 'release'
         printf '[%s]' "$@"
         echo
         EOF
         cat > "$PWD/stubs/debug" <<'EOF'
-        #!/usr/bin/env bash
+        #!${pkgs.bash}/bin/bash
         printf 'debug'
         printf '[%s]' "$@"
         echo
@@ -76,8 +75,10 @@ let
       '';
 in
 {
-  home.packages = lib.optionals isDarwin [
-    forepaw-stable
-    forepaw-wrapper
-  ];
+  config = lib.mkIf config.my.forepaw.enable {
+    home.packages = [
+      forepaw-stable
+      forepaw-wrapper
+    ];
+  };
 }

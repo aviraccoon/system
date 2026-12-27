@@ -39,6 +39,20 @@
     };
   };
 
+  # Home-manager features (all flags default off; enable what this machine uses)
+  hm.my = {
+    _1password.enable = true;
+    desktop.macos.enable = true;
+    local-flake.enable = true;
+    llm.enable = true;
+    forepaw.enable = true;
+    zed.enable = true;
+    fonts.enable = true;
+    dev.enable = true;
+    media.enable = true;
+    games.enable = true;
+  };
+
   # Home-manager modules
   hm.imports = [
     ../../modules/home-manager

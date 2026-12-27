@@ -2,7 +2,7 @@
 
 ## Where packages are defined
 
-- **nixpkgs**: `modules/home-manager/default.nix` - CLI tools managed by Nix
+- **nixpkgs**: `modules/home-manager/packages/` - CLI tools managed by Nix (base group always included; optional groups follow feature flags)
 - **Homebrew brews**: `modules/darwin/brew.nix` - CLI tools that must stay in Homebrew
 - **Homebrew casks**: `modules/darwin/brew.nix` - GUI apps (managed by nix-darwin)
 - **Mac App Store**: `modules/darwin/brew.nix` - Apps installed via `mas`

@@ -106,41 +106,43 @@ let
 
 in
 {
-  # Zed settings - copied (not symlinked) so Zed can modify if needed
-  # Shows diff warning if local changes exist before overwriting
-  home.activation.zedSettings = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    settings_target="${zedConfigDir}/settings.json"
-    settings_formatted=$(mktemp --suffix=.json)
+  config = lib.mkIf config.my.zed.enable {
+    # Zed settings - copied (not symlinked) so Zed can modify if needed
+    # Shows diff warning if local changes exist before overwriting
+    home.activation.zedSettings = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      settings_target="${zedConfigDir}/settings.json"
+      settings_formatted=$(mktemp --suffix=.json)
 
-    # Format JSON with biome and prepend JSONC header
-    {
-      printf '%s' '${settingsHeader}'
-      ${pkgs-unstable.biome}/bin/biome format --stdin-file-path=settings.json < "${zedSettingsFile}"
-    } > "$settings_formatted"
+      # Format JSON with biome and prepend JSONC header
+      {
+        printf '%s' '${settingsHeader}'
+        ${pkgs-unstable.biome}/bin/biome format --stdin-file-path=settings.json < "${zedSettingsFile}"
+      } > "$settings_formatted"
 
-    $DRY_RUN_CMD mkdir -p "${zedConfigDir}"
+      $DRY_RUN_CMD mkdir -p "${zedConfigDir}"
 
-    # Compare formatted JSON (normalize existing file for fair comparison)
-    if [[ -f "$settings_target" ]]; then
-      existing_formatted=$(mktemp --suffix=.json)
-      # Strip comments for comparison, fall back to raw copy if biome fails
-      ${pkgs.gnused}/bin/sed '/^[[:space:]]*\/\//d' "$settings_target" | \
-        ${pkgs-unstable.biome}/bin/biome format --stdin-file-path=settings.json > "$existing_formatted" 2>/dev/null \
-        || cp "$settings_target" "$existing_formatted"
-      new_without_comments=$(${pkgs.gnused}/bin/sed '/^[[:space:]]*\/\//d' "$settings_formatted")
+      # Compare formatted JSON (normalize existing file for fair comparison)
+      if [[ -f "$settings_target" ]]; then
+        existing_formatted=$(mktemp --suffix=.json)
+        # Strip comments for comparison, fall back to raw copy if biome fails
+        ${pkgs.gnused}/bin/sed '/^[[:space:]]*\/\//d' "$settings_target" | \
+          ${pkgs-unstable.biome}/bin/biome format --stdin-file-path=settings.json > "$existing_formatted" 2>/dev/null \
+          || cp "$settings_target" "$existing_formatted"
+        new_without_comments=$(${pkgs.gnused}/bin/sed '/^[[:space:]]*\/\//d' "$settings_formatted")
 
-      if ! echo "$new_without_comments" | ${pkgs.diffutils}/bin/diff -q "$existing_formatted" - > /dev/null 2>&1; then
-        echo "WARNING: Zed settings differ from Nix-managed version"
-        echo "Diff (existing vs new):"
-        echo "$new_without_comments" | ${pkgs.diffutils}/bin/diff "$existing_formatted" - || true
-        echo ""
-        echo "Overwriting with Nix-managed version..."
+        if ! echo "$new_without_comments" | ${pkgs.diffutils}/bin/diff -q "$existing_formatted" - > /dev/null 2>&1; then
+          echo "WARNING: Zed settings differ from Nix-managed version"
+          echo "Diff (existing vs new):"
+          echo "$new_without_comments" | ${pkgs.diffutils}/bin/diff "$existing_formatted" - || true
+          echo ""
+          echo "Overwriting with Nix-managed version..."
+        fi
+        rm -f "$existing_formatted"
       fi
-      rm -f "$existing_formatted"
-    fi
 
-    $DRY_RUN_CMD cp -f "$settings_formatted" "$settings_target"
-    $DRY_RUN_CMD chmod 644 "$settings_target"
-    rm -f "$settings_formatted"
-  '';
+      $DRY_RUN_CMD cp -f "$settings_formatted" "$settings_target"
+      $DRY_RUN_CMD chmod 644 "$settings_target"
+      rm -f "$settings_formatted"
+    '';
+  };
 }

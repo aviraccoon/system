@@ -7,27 +7,27 @@
   ...
 }:
 let
-  # Platform-aware command that handles Terminal.app requirement on macOS
-  # (Homebrew can kill the current terminal during switch)
-  nixCommand =
-    cmd:
-    if pkgs.stdenvNoCC.hostPlatform.isDarwin then
-      ''
-        if [[ $TERM_PROGRAM == 'Apple_Terminal' ]]; then
-          (cd ${systemFlakeDir} && mise ${cmd})
-        else
-          echo 'Opening Terminal.app to run ${cmd}...'
-          osascript -e 'tell app "Terminal" to do script "cd ${systemFlakeDir} && /opt/homebrew/bin/mise ${cmd}"'
-        fi
-      ''
+  isDarwin = pkgs.stdenvNoCC.hostPlatform.isDarwin;
+  localFlake = config.my.local-flake.enable;
+  localFlakeAliases = localFlake && isDarwin;
+  llm = config.my.llm.enable;
+  macosDesktop = config.my.desktop.macos.enable;
+  miseBin = if isDarwin then "/opt/homebrew/bin/mise" else "${pkgs.mise}/bin/mise";
+
+  # Shell command for the local flake on macOS; Terminal.app is used because
+  # Homebrew can kill the current terminal during switch
+  nixCommand = cmd: ''
+    if [[ $TERM_PROGRAM == 'Apple_Terminal' ]]; then
+      (cd ${systemFlakeDir} && mise ${cmd})
     else
-      ''
-        (cd ${systemFlakeDir} && mise ${cmd})
-      '';
+      echo 'Opening Terminal.app to run ${cmd}...'
+      osascript -e 'tell app "Terminal" to do script "cd ${systemFlakeDir} && ${miseBin} ${cmd}"'
+    fi
+  '';
 
   # Shell function to check nixpkgs (stable + unstable) and homebrew versions
   # Usage: nixpkgs-check-version <package> [package2] ...
-  nixpkgsCheckVersion = lib.optionalString pkgs.stdenvNoCC.hostPlatform.isDarwin ''
+  nixpkgsCheckVersion = lib.optionalString isDarwin ''
     nixpkgs-check-version() {
       for pkg in "$@"; do
         echo "$pkg:"
@@ -41,32 +41,142 @@ let
   '';
   # Shared shell profile: aliases and functions available in all contexts
   # (zsh, bash, and non-interactive shells like pi's bash -c)
-  sharedShellProfile = pkgs.writeShellScriptBin "shared-shell-profile" ''
-    # Shared shell aliases (zsh-only aliases like nix-switch stay in shellAliases)
-    alias vault='cd "$VAULT_PATH"'
-    alias nix-build='(cd ${systemFlakeDir} && mise nix-build)'
-    alias nix-diff='(cd ${systemFlakeDir} && mise nix-diff)'
-    alias claude-fresh='LLM_VANILLA=1 claude'
+  mkSharedShellProfile =
+    {
+      localFlakeAliases,
+      llm,
+      macosDesktop,
+    }:
+    let
+      aliases = lib.concatStringsSep "\n" (
+        lib.optional macosDesktop ''alias vault='cd "$VAULT_PATH"' ''
+        ++ lib.optionals localFlakeAliases [
+          "alias nix-build='(cd ${systemFlakeDir} && ${miseBin} nix-build)' "
+          "alias nix-diff='(cd ${systemFlakeDir} && ${miseBin} nix-diff)' "
+        ]
+        ++ lib.optional llm "alias claude-fresh='LLM_VANILLA=1 claude' "
+      );
+    in
+    pkgs.writeShellScriptBin "shared-shell-profile" (
+      builtins.replaceStrings
+        [
+          "@ALIASES@"
+          "@NIXPKGS_CHECK_VERSION@"
+        ]
+        [
+          aliases
+          nixpkgsCheckVersion
+        ]
+        (builtins.readFile ./shared-shell-profile.sh)
+    );
 
-    rg() {
-      for _rg_a in "$@"; do
-        if [[ "$_rg_a" =~ ^\-r[a-z] ]]; then
-          printf '%s\n' "ripgrep guard: '-r' is --replace. '$_rg_a' silently rewrites matches to a literal char." \
-            "  use rg -n (recursive+numbers), -R (follow symlinks), --replace=TEXT" \
-            "  not run; refusing."
-          return 2
-        fi
-      done
-      command rg "$@"
+  sharedShellProfile = mkSharedShellProfile {
+    inherit localFlakeAliases llm macosDesktop;
+  };
+
+  sharedShellProfileChecked = pkgs.runCommand "shared-shell-profile-checked" { } ''
+    mkdir -p "$out/bin"
+    bashBin=${pkgs.bash}/bin/bash
+
+    off_profile=${
+      mkSharedShellProfile {
+        localFlakeAliases = false;
+        llm = false;
+        macosDesktop = false;
+      }
+    }/bin/shared-shell-profile
+    vault_profile=${
+      mkSharedShellProfile {
+        localFlakeAliases = false;
+        llm = false;
+        macosDesktop = true;
+      }
+    }/bin/shared-shell-profile
+    flake_profile=${
+      mkSharedShellProfile {
+        localFlakeAliases = true;
+        llm = false;
+        macosDesktop = false;
+      }
+    }/bin/shared-shell-profile
+    llm_profile=${
+      mkSharedShellProfile {
+        localFlakeAliases = false;
+        llm = true;
+        macosDesktop = false;
+      }
+    }/bin/shared-shell-profile
+    on_profile=${
+      mkSharedShellProfile {
+        localFlakeAliases = true;
+        llm = true;
+        macosDesktop = true;
+      }
+    }/bin/shared-shell-profile
+    actual_profile=${sharedShellProfile}/bin/shared-shell-profile
+
+    aliases_of() {
+      "$bashBin" --noprofile --norc -c 'set -e; . "$1"; alias' bash "$1"
     }
 
-    ${nixpkgsCheckVersion}
+    expect_alias() {
+      profile=$1
+      name=$2
+      want=$3
+      if ! output=$(aliases_of "$profile"); then
+        echo "shared-shell-profile: sourcing $profile failed" >&2
+        exit 1
+      fi
+      if printf '%s\n' "$output" | grep -q "^alias $name="; then
+        got=1
+      else
+        got=0
+      fi
+      if [ "$got" != "$want" ]; then
+        echo "shared-shell-profile: alias $name present=$got, expected $want" >&2
+        exit 1
+      fi
+    }
+
+    expect_flags() {
+      profile=$1
+      vault=$2
+      flake=$3
+      claude=$4
+      expect_alias "$profile" vault "$vault"
+      expect_alias "$profile" nix-build "$flake"
+      expect_alias "$profile" nix-diff "$flake"
+      expect_alias "$profile" claude-fresh "$claude"
+    }
+
+    expect_flags "$off_profile" 0 0 0
+    expect_flags "$vault_profile" 1 0 0
+    expect_flags "$flake_profile" 0 1 0
+    expect_flags "$llm_profile" 0 0 1
+    expect_flags "$on_profile" 1 1 1
+    expect_flags "$actual_profile" \
+      ${if macosDesktop then "1" else "0"} \
+      ${if localFlakeAliases then "1" else "0"} \
+      ${if llm then "1" else "0"}
+
+    # The ripgrep guard is unconditional and refuses -r.
+    "$bashBin" --noprofile --norc -c 'set -e; . "$1"; declare -F rg >/dev/null' bash "$off_profile"
+    rc=0
+    "$bashBin" --noprofile --norc -c '. "$1"; rg -rn foo' bash "$off_profile" >/dev/null || rc=$?
+    [ "$rc" -eq 2 ]
+
+    cp ${sharedShellProfile}/bin/shared-shell-profile "$out/bin/shared-shell-profile"
+    chmod +x "$out/bin/shared-shell-profile"
   '';
 
 in
 {
+  # mise is a Homebrew package on macOS, but NixOS needs it from nixpkgs.
+  home.packages = lib.optional (!isDarwin) pkgs.mise;
+
   # Shared shell profile (sourced by zsh, bash, and pi)
-  home.file.".shared-shell-profile.sh".source = "${sharedShellProfile}/bin/shared-shell-profile";
+  home.file.".shared-shell-profile.sh".source =
+    "${sharedShellProfileChecked}/bin/shared-shell-profile";
 
   # atuin: shell history in SQLite with fuzzy search
   # Usage: Ctrl+R for interactive search, `atuin search <query>` for CLI
@@ -98,7 +208,7 @@ in
   programs.zsh = {
     enable = true;
 
-    shellAliases = {
+    shellAliases = lib.optionalAttrs localFlakeAliases {
       nix-switch = nixCommand "nix-switch"; # Build and activate system config
       nix-upgrade = nixCommand "nix-upgrade"; # Update flake inputs and switch
     };
@@ -143,14 +253,14 @@ in
       source ~/.shared-shell-profile.sh
 
       # iTerm2 shell integration (imgcat, it2api, etc.)
-      ${lib.optionalString pkgs.stdenvNoCC.hostPlatform.isDarwin ''
+      ${lib.optionalString macosDesktop ''
         source ~/.iterm2_shell_integration.zsh
       ''}
 
-      # mise activation (Homebrew path for faster updates)
-      eval "$(/opt/homebrew/bin/mise activate zsh)"
+      # mise activation
+      eval "$(${miseBin} activate zsh)"
 
-      ${lib.optionalString pkgs.stdenvNoCC.hostPlatform.isDarwin ''
+      ${lib.optionalString macosDesktop ''
         # OrbStack CLI and completions
         source ~/.orbstack/shell/init.zsh 2>/dev/null || :
       ''}
@@ -186,8 +296,8 @@ in
       # Shared aliases and functions (also available in zsh and pi)
       source ~/.shared-shell-profile.sh
 
-      # mise activation (Homebrew path for faster updates)
-      eval "$(/opt/homebrew/bin/mise activate bash)"
+      # mise activation
+      eval "$(${miseBin} activate bash)"
     '';
   };
 }

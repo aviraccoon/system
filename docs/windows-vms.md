@@ -283,7 +283,7 @@ Or run it locally on the VM (e.g. from Windows Terminal):
 powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\Desktop\personalize.ps1"
 ```
 
-Installs Git for Windows (winget), Firefox, Zed, JetBrainsMono Nerd Font (winget), mise, and 25 CLI tools via `mise use -g` (ripgrep, fd, bat, delta, jq, neovim, pandoc, etc.). Tool selection mirrors `modules/home-manager/default.nix`. Git is configured with autocrlf=input, defaultBranch=main, delta as pager with side-by-side, and conflictstyle=diff3.
+Installs Git for Windows (winget), Firefox, Zed, JetBrainsMono Nerd Font (winget), mise, and 25 CLI tools via `mise use -g` (ripgrep, fd, bat, delta, jq, neovim, pandoc, etc.). Tool selection mirrors `modules/home-manager/packages/`. Git is configured with autocrlf=input, defaultBranch=main, delta as pager with side-by-side, and conflictstyle=diff3.
 
 After the initial run, add more tools via `mise wr`:
 

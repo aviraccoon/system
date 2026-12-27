@@ -172,110 +172,112 @@ let
 
 in
 {
-  # ============================================================================
-  # Shared
-  # ============================================================================
+  config = lib.mkIf config.my.llm.enable {
+    # ============================================================================
+    # Shared
+    # ============================================================================
 
-  # ============================================================================
-  # Claude Code
-  # ============================================================================
+    # ============================================================================
+    # Claude Code
+    # ============================================================================
 
-  home.file = lib.mkMerge [
-    {
-      # Ensure notes directory exists
-      "notes/llm/.keep".text = "";
+    home.file = lib.mkMerge [
+      {
+        # Ensure notes directory exists
+        "notes/llm/.keep".text = "";
 
-      # Empty - instructions injected via SessionStart hook for conditional loading
-      ".claude/CLAUDE.md".text = "";
+        # Empty - instructions injected via SessionStart hook for conditional loading
+        ".claude/CLAUDE.md".text = "";
 
-      ".claude/hooks/session-start.sh" = {
-        source = sessionStartScript;
-        executable = true;
-      };
+        ".claude/hooks/session-start.sh" = {
+          source = sessionStartScript;
+          executable = true;
+        };
 
-      ".claude/hooks/pre-compact.sh" = {
-        source = preCompactScript;
-        executable = true;
-      };
+        ".claude/hooks/pre-compact.sh" = {
+          source = preCompactScript;
+          executable = true;
+        };
 
-      ".claude/hooks/subagent-start.sh" = {
-        source = subagentStartScript;
-        executable = true;
-      };
-    }
+        ".claude/hooks/subagent-start.sh" = {
+          source = subagentStartScript;
+          executable = true;
+        };
+      }
 
-    # Skills: whole-directory symlinks to live sources (edit = immediate).
-    # Pi gets the same list via pi.nix; OpenCode via xdg.configFile below.
-    (lib.listToAttrs (
-      map (s: {
-        name = ".claude/skills/${s.name}";
-        value.source = config.lib.file.mkOutOfStoreSymlink s.source;
-      }) skills
-    ))
+      # Skills: whole-directory symlinks to live sources (edit = immediate).
+      # Pi gets the same list via pi.nix; OpenCode via xdg.configFile below.
+      (lib.listToAttrs (
+        map (s: {
+          name = ".claude/skills/${s.name}";
+          value.source = config.lib.file.mkOutOfStoreSymlink s.source;
+        }) skills
+      ))
 
-    # Helium browser integration (macOS only)
-    # Claude Code hardcodes Chrome's config path for extension detection.
-    # Symlink extension from Helium to Chrome's path to trick detection.
-    # See: https://github.com/anthropics/claude-code/issues/14391
-    (lib.mkIf isDarwin {
-      "${heliumSupport}/NativeMessagingHosts/com.anthropic.claude_browser_extension.json".text =
-        nativeMessagingConfig;
-    })
-  ];
+      # Helium browser integration (macOS only)
+      # Claude Code hardcodes Chrome's config path for extension detection.
+      # Symlink extension from Helium to Chrome's path to trick detection.
+      # See: https://github.com/anthropics/claude-code/issues/14391
+      (lib.mkIf isDarwin {
+        "${heliumSupport}/NativeMessagingHosts/com.anthropic.claude_browser_extension.json".text =
+          nativeMessagingConfig;
+      })
+    ];
 
-  home.activation.claudeCodeHeliumSetup = lib.mkIf isDarwin (
-    lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-      HELIUM_EXT="$HOME/${heliumSupport}/Default/Extensions/${claudeExtensionId}"
-      CHROME_EXT="$HOME/${chromeSupport}/Default/Extensions/${claudeExtensionId}"
+    home.activation.claudeCodeHeliumSetup = lib.mkIf isDarwin (
+      lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+        HELIUM_EXT="$HOME/${heliumSupport}/Default/Extensions/${claudeExtensionId}"
+        CHROME_EXT="$HOME/${chromeSupport}/Default/Extensions/${claudeExtensionId}"
 
-      if [[ -d "$HELIUM_EXT" ]]; then
-        mkdir -p "$(dirname "$CHROME_EXT")"
-        if [[ ! -e "$CHROME_EXT" ]]; then
-          $DRY_RUN_CMD ln -sf "$HELIUM_EXT" "$CHROME_EXT"
-          $VERBOSE_ECHO "Created Claude extension symlink for Claude Code detection"
+        if [[ -d "$HELIUM_EXT" ]]; then
+          mkdir -p "$(dirname "$CHROME_EXT")"
+          if [[ ! -e "$CHROME_EXT" ]]; then
+            $DRY_RUN_CMD ln -sf "$HELIUM_EXT" "$CHROME_EXT"
+            $VERBOSE_ECHO "Created Claude extension symlink for Claude Code detection"
+          fi
         fi
+      ''
+    );
+
+    # ============================================================================
+    # OpenCode
+    # ============================================================================
+
+    xdg.configFile = lib.mkMerge [
+      {
+        # Shared journal config -- read at runtime by pi extension and OpenCode plugin
+        "llm/journal.json".text = journalConfig;
+
+        "opencode/opencode.json".text = builtins.toJSON opencodeConfig;
+        # Empty - instructions injected via plugin for conditional loading
+        "opencode/AGENTS.md".text = "";
+      }
+
+      # Skills (same list as Claude Code + pi)
+      (lib.listToAttrs (
+        map (s: {
+          name = "opencode/skills/${s.name}";
+          value.source = config.lib.file.mkOutOfStoreSymlink s.source;
+        }) skills
+      ))
+    ];
+
+    # OpenCode journal plugin -- copied (not symlinked) so bun resolves node_modules
+    # from ~/.config/opencode/ rather than the source tree.
+    # package.json is NOT managed by Nix - opencode needs it writable.
+    home.activation.opencodePlugin = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      $DRY_RUN_CMD mkdir -p "${opencodeConfigDir}/plugins"
+
+      plugin_target="${opencodeConfigDir}/plugins/journal.ts"
+      # Substitute __HOME__ placeholder with actual home directory
+      plugin_content=$(${pkgs.gnused}/bin/sed "s|__HOME__|${config.home.homeDirectory}|g" "${opencodePluginSrc}")
+      if [[ -f "$plugin_target" ]] && [[ "$(cat "$plugin_target")" == "$plugin_content" ]]; then
+        : # already up to date
+      else
+        $DRY_RUN_CMD printf '%s' "$plugin_content" > "$plugin_target"
+        $DRY_RUN_CMD chmod 644 "$plugin_target"
+        echo "opencode: updated journal.ts plugin"
       fi
-    ''
-  );
-
-  # ============================================================================
-  # OpenCode
-  # ============================================================================
-
-  xdg.configFile = lib.mkMerge [
-    {
-      # Shared journal config -- read at runtime by pi extension and OpenCode plugin
-      "llm/journal.json".text = journalConfig;
-
-      "opencode/opencode.json".text = builtins.toJSON opencodeConfig;
-      # Empty - instructions injected via plugin for conditional loading
-      "opencode/AGENTS.md".text = "";
-    }
-
-    # Skills (same list as Claude Code + pi)
-    (lib.listToAttrs (
-      map (s: {
-        name = "opencode/skills/${s.name}";
-        value.source = config.lib.file.mkOutOfStoreSymlink s.source;
-      }) skills
-    ))
-  ];
-
-  # OpenCode journal plugin -- copied (not symlinked) so bun resolves node_modules
-  # from ~/.config/opencode/ rather than the source tree.
-  # package.json is NOT managed by Nix - opencode needs it writable.
-  home.activation.opencodePlugin = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
-    $DRY_RUN_CMD mkdir -p "${opencodeConfigDir}/plugins"
-
-    plugin_target="${opencodeConfigDir}/plugins/journal.ts"
-    # Substitute __HOME__ placeholder with actual home directory
-    plugin_content=$(${pkgs.gnused}/bin/sed "s|__HOME__|${config.home.homeDirectory}|g" "${opencodePluginSrc}")
-    if [[ -f "$plugin_target" ]] && [[ "$(cat "$plugin_target")" == "$plugin_content" ]]; then
-      : # already up to date
-    else
-      $DRY_RUN_CMD printf '%s' "$plugin_content" > "$plugin_target"
-      $DRY_RUN_CMD chmod 644 "$plugin_target"
-      echo "opencode: updated journal.ts plugin"
-    fi
-  '';
+    '';
+  };
 }

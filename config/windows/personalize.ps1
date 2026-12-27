@@ -56,7 +56,7 @@ if ($miseExe) {
 
 # --- CLI tools via mise ---
 Write-Host "[$(ts)] === Installing CLI tools via mise ==="
-# Mimics the tool selection from modules/home-manager/default.nix.
+# Mimics the tool selection from modules/home-manager/packages/.
 # mise downloads x86_64 binaries which work on ARM64 via Windows emulation.
 $tools = @(
     "ripgrep",

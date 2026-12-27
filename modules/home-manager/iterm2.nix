@@ -17,12 +17,13 @@
 }:
 let
   isDarwin = pkgs.stdenvNoCC.hostPlatform.isDarwin;
+  enabled = isDarwin && config.my.desktop.macos.enable;
   cfgDir = "${config.xdg.configHome}/iterm2";
   managedPlist = ../../config/iterm2/com.googlecode.iterm2.plist;
 in
 {
   home.activation.iterm2Settings = lib.hm.dag.entryAfter [ "writeBoundary" ] (
-    if isDarwin then
+    if enabled then
       ''
         $DRY_RUN_CMD mkdir -p "${cfgDir}"
 
@@ -58,7 +59,7 @@ in
   );
 
   home.activation.iterm2CustomFolder = lib.hm.dag.entryAfter [ "writeBoundary" ] (
-    if isDarwin then
+    if enabled then
       ''
         if pgrep -f "iTerm\\.app" > /dev/null 2>&1; then
           echo "NOTE: iTerm2 is running. Settings will take effect on next launch."

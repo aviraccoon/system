@@ -9,6 +9,8 @@
   imports = [
     ../../profiles/personal.nix
     ../../modules/nixos
+    ../../modules/nixos/graphical.nix
+    ../../modules/nixos/spice-clipboard.nix
     ./hardware.nix
   ];
 

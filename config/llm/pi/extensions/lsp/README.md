@@ -289,7 +289,7 @@ Add entries to `KNOWN_SERVERS` in `servers.ts`. Required fields:
 - `rootMarkers`: files that indicate this server is relevant; nest names in an array for one tier of equivalent markers.
 - `rootStrategy` (optional): `"nearest"` (default) or `"markers"`; `findProjectRoot`'s doc says what each does to the walk.
 
-The server binary must be on PATH. Install via nix in `modules/home-manager/default.nix`.
+The server binary must be on PATH. Install via nix in `modules/home-manager/packages/`.
 
 ## Adding new linters
 

@@ -169,29 +169,16 @@ stdenv.mkDerivation rec {
 
 ### 3. Add to home-manager
 
-In `modules/home-manager/default.nix`:
+CLI tools go in `modules/home-manager/packages/`, either in the base group included on every machine or in a feature-gated group enabled by its `hm.my.<feature>.enable` flag.
 
 ```nix
-let
-  isDarwin = pkgs.stdenvNoCC.hostPlatform.isDarwin;
+home.packages = [ (pkgs.callPackage ../../../packages/mycli.nix { }) ];
+```
 
-  # Custom packages (conditional on platform if needed)
-  myapp = if isDarwin then pkgs.callPackage ../../packages/myapp.nix { } else null;
-  mycli = pkgs.callPackage ../../packages/mycli.nix { };
-in
-{
-  # CLI tools go in home.packages
-  home.packages = [
-    mycli
-  ];
+Custom macOS `.app` bundles are wired in the home-manager configuration: define the derivation in the `let` block, add it to `customApps` under the matching feature flag, and `customAppLinks` symlinks it into `~/Applications`.
 
-  # macOS apps get symlinked to ~/Applications
-  home.file = {
-    # ...existing entries...
-  } // lib.optionalAttrs isDarwin {
-    "Applications/MyApp.app".source = "${myapp}/Applications/MyApp.app";
-  };
-}
+```nix
+myapp = if isDarwin then pkgs.callPackage ../../packages/myapp.nix { } else null;
 ```
 
 ## Source types reference
