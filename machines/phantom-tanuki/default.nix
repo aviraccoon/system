@@ -10,15 +10,14 @@
     ../../profiles/personal.nix
     ../../modules/nixos
     ../../modules/nixos/graphical.nix
+    ../../modules/nixos/remote-deploy.nix
     ../../modules/nixos/spice-clipboard.nix
     ./hardware.nix
   ];
 
   # Machine-specific settings
   networking.hostName = "phantom-tanuki";
-
-  # Trust the user for remote deployments (nix copy from macOS host)
-  nix.settings.trusted-users = [ "avi" ];
+  system.stateVersion = "24.11";
 
   # NOPASSWD sudo -- it's a local dev VM, no need for password prompts
   security.sudo.wheelNeedsPassword = false;
@@ -37,9 +36,6 @@
       "wheel"
       "networkmanager"
       "ydotool" # input injection via ydotool
-    ];
-    openssh.authorizedKeys.keys = [
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILeICDvqKcsiX7LH08C5biV5cenFsbAOm49dbNP74tUs nixos-vm-deploy"
     ];
   };
 

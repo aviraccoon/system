@@ -59,6 +59,7 @@ in
     ./git-hooks
     ./git.nix
     ./iterm2.nix
+    ./kde.nix
     ./lazygit.nix
     ./llm-keys.nix
     ./llm.nix

@@ -10,9 +10,15 @@ let
   isDarwin = pkgs.stdenvNoCC.hostPlatform.isDarwin;
   localFlake = config.my.local-flake.enable;
   localFlakeAliases = localFlake && isDarwin;
+  nixosFlakeAliases = localFlake && !isDarwin;
   llm = config.my.llm.enable;
   macosDesktop = config.my.desktop.macos.enable;
   miseBin = if isDarwin then "/opt/homebrew/bin/mise" else "${pkgs.mise}/bin/mise";
+
+  # NixOS setuid wrappers (sudo, ping, ...) must resolve before the raw
+  # binaries in /run/current-system/sw/bin.
+  wrappersPath = lib.optionalString (!isDarwin) "/run/wrappers/bin:";
+  zshPath = "${wrappersPath}/etc/profiles/per-user/$USER/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:$PATH";
 
   # Shell command for the local flake on macOS; Terminal.app is used because
   # Homebrew can kill the current terminal during switch
@@ -171,6 +177,11 @@ let
 
 in
 {
+  assertions = lib.optional (!isDarwin) {
+    assertion = lib.hasInfix "export PATH=\"/run/wrappers/bin:" config.programs.zsh.initContent;
+    message = "zsh PATH must put /run/wrappers/bin before /run/current-system/sw/bin so sudo resolves to the setuid wrapper";
+  };
+
   # mise is a Homebrew package on macOS, but NixOS needs it from nixpkgs.
   home.packages = lib.optional (!isDarwin) pkgs.mise;
 
@@ -208,10 +219,14 @@ in
   programs.zsh = {
     enable = true;
 
-    shellAliases = lib.optionalAttrs localFlakeAliases {
-      nix-switch = nixCommand "nix-switch"; # Build and activate system config
-      nix-upgrade = nixCommand "nix-upgrade"; # Update flake inputs and switch
-    };
+    shellAliases =
+      lib.optionalAttrs localFlakeAliases {
+        nix-switch = nixCommand "nix-switch"; # Build and activate system config
+        nix-upgrade = nixCommand "nix-upgrade"; # Update flake inputs and switch
+      }
+      // lib.optionalAttrs nixosFlakeAliases {
+        nix-switch = "sudo nixos-rebuild switch --flake ${systemFlakeDir}#$(uname -n)";
+      };
 
     history = {
       extended = true;
@@ -265,10 +280,10 @@ in
         source ~/.orbstack/shell/init.zsh 2>/dev/null || :
       ''}
 
-      # Fix PATH order: nix paths should come before system paths
-      # Must be at end of initContent, after mise and brew which prepend to PATH
-      # See: https://github.com/NixOS/nix/issues/4169
-      export PATH="/etc/profiles/per-user/$USER/bin:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:$PATH"
+      # Fix PATH order: NixOS setuid wrappers first, then nix paths before
+      # system paths. Must be at end of initContent, after mise and brew which
+      # prepend to PATH. See: https://github.com/NixOS/nix/issues/4169
+      export PATH="${zshPath}"
     '';
 
     plugins = [

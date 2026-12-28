@@ -6,15 +6,25 @@
   pkgs-unstable,
   ...
 }:
+let
+  # .NET source SDK lacks an aarch64-linux payload; drop when it builds.
+  skipDotnet = pkgs.stdenvNoCC.hostPlatform.isLinux && pkgs.stdenvNoCC.hostPlatform.isAarch64;
+in
 {
   config = lib.mkIf config.my.dev.enable {
     home.packages =
-      (with pkgs; [
+      lib.optionals (!skipDotnet) (
+        with pkgs;
+        [
+          dotnet-sdk # .NET SDK (C# language server dependency)
+          roslyn-ls # C# language server (needs dotnet-sdk to locate)
+        ]
+      )
+      ++ (with pkgs; [
         bash-language-server # Bash/shell language server
         check-jsonschema # JSON schema validator
         devenv # Development environments
         dockerfile-language-server # Dockerfile language server
-        dotnet-sdk # .NET SDK (C# language server dependency)
         entr # Run commands on file changes
         git-absorb # Auto-fixup commits
         go # Go compiler
@@ -30,7 +40,6 @@
         nvd # Nix version diff tool
         powershell-editor-services # PowerShell language server
         pyright # Python language server
-        roslyn-ls # C# language server (needs dotnet-sdk to locate)
         rustup # Rust toolchain manager
         slint-lsp # Slint UI language server
         taplo # TOML language server

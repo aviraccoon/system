@@ -67,7 +67,7 @@ Note: The URL includes the release version; update it when changing the release 
 
 ## About stateVersion
 
-`stateVersion` in `home-manager/default.nix` and `nixos/core.nix` is not a version indicator. It controls default behaviors and migration paths.
+`stateVersion` in `modules/home-manager/default.nix` and each NixOS machine config (`machines/<hostname>/default.nix`, or `machine.nix` on pandaemonium) is not a version indicator. It controls default behaviors and migration paths.
 
 Do not change it unless:
 - Fresh install on a new machine

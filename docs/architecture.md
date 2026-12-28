@@ -21,14 +21,18 @@ modules/
 │   ├── default.nix       # Base: common + core only
 │   ├── core.nix          # Lix, locale, system packages
 │   ├── graphical.nix     # Desktop environments, networking, audio, printing
-│   └── spice-clipboard.nix # SPICE clipboard for Wayland VMs
+│   ├── power.nix         # PowerDevil profiles, logind lid/power, battery policy
+│   ├── remote-deploy.nix # Trusted Nix user and SSH deploy key
+│   ├── run0.nix          # run0 with per-prompt polkit authentication
+│   ├── spice-clipboard.nix # SPICE clipboard for Wayland VMs
+│   └── tailscale.nix     # Tailscale daemon and firewall interface
 └── home-manager/         # User environment
     ├── default.nix       # Shared base: imports modules, dotfiles, custom app links
     ├── features.nix      # my.*.enable feature flags
     ├── packages/         # Package groups (base and feature-gated)
     ├── shell.nix         # zsh, aliases, prompt
     ├── git.nix           # Git config, signing
-    └── ...               # Feature modules (llm, pi, forepaw, fonts, zed)
+    └── ...                 # Feature modules (llm, pi, forepaw, fonts, zed, kde)
 packages/                 # Custom derivations
 ```
 
@@ -37,6 +41,7 @@ packages/                 # Custom derivations
 - `nixpkgs` / `nixpkgs-unstable` - Package sources
 - `darwin` - nix-darwin for macOS system config
 - `home-manager` - User environment management
+- `aurora` - Aurora Silicon Apple Silicon NixOS modules and packages (pandaemonium)
 - `lix-module` - Lix (Nix fork) for the Nix implementation
 - `sops-nix` - Secrets management
 
@@ -54,13 +59,15 @@ See [homebrew-vs-nixpkgs.md](homebrew-vs-nixpkgs.md) for decision criteria.
 
 `modules/home-manager/default.nix` imports the shared modules; optional ones guard their config with `config.my.<feature>.enable`. Options live in `modules/home-manager/features.nix` and default off; each machine declares its features with `hm.my.<feature>.enable = true;`.
 
-`modules/nixos/default.nix` is the base for every NixOS host: `common.nix` plus `core.nix`. Machines that need a desktop import `modules/nixos/graphical.nix` and, for VMs, `modules/nixos/spice-clipboard.nix` themselves.
+`modules/nixos/default.nix` is the base for every NixOS host: `common.nix` plus `core.nix`. Machines opt into modules for their needs: `modules/nixos/graphical.nix` (desktop), `modules/nixos/power.nix` (per-profile power defaults and battery policy), and, for VMs, `modules/nixos/spice-clipboard.nix`. `machines/pandaemonium` is a physical MacBook Pro M1 using Aurora Silicon's NixOS modules on Aurora's pinned nixpkgs, with the installer-generated `machine.nix` (desktop profile, filesystem UUIDs, state version).
 
 ## Adding a New Machine
 
 1. Create `machines/<hostname>/default.nix`
-2. Add `darwinConfigurations."<hostname>"` in `flake.nix` using `mkDarwinHost`
-3. Set hostname: `sudo scutil --set HostName <hostname>`
+2. Add `darwinConfigurations."<hostname>"` in `flake.nix` using `mkDarwinHost`, or `nixosConfigurations."<hostname>"` using `mkNixosHost` (`mkAuroraHost` on Aurora Silicon hardware)
+3. Set `system.stateVersion` in the machine config
+4. Set hostname (macOS: `sudo scutil --set HostName <hostname>`)
+5. Add the device to `docs/naming.md`
 
 ## Key Integrations
 

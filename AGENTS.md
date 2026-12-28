@@ -47,6 +47,8 @@ mise cpu              # Check custom packages for upstream updates
 ## Guidelines
 
 - Stage new files with `git add` before running nix-switch. Flakes only see git-tracked files. Run `mise run _check-git` to verify.
+- Put reusable system config in a module under `modules/` and import it where needed; keep `machines/<hostname>/default.nix` to machine identity and hardware.
+- Configure system and desktop settings through Nix modules/options where possible; use GUI state only for what Nix cannot express.
 - Run `mise nix-diff` before `mise nix-switch` when testing changes. Shows what would change without applying.
 - Use `callPackage` pattern for custom packages. See existing `packages/*.nix` for examples.
 - CLIs and scripts declare their arguments in a `config/shared/cli.ts` spec. Do not hand-roll `process.argv` parsing, and do not call `node:util` `parseArgs` directly (existing sites migrate as they are touched).

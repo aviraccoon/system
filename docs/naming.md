@@ -27,7 +27,7 @@ look like cats but aren't.
 | Device | Name | Theme |
 |--------|------|-------|
 | MacBook Pro M4 Pro | `procyonid-trailblazer` | Raccoon family (scientific) |
-| MacBook Pro M1 | `trash-bandit` | Classic raccoon |
+| MacBook Pro M1 | `trash-bandit` (macOS), `pandaemonium` (NixOS) | Classic raccoon / trash panda daemon |
 | iPhone 15 Pro | `titanium-trashcan` | Titanium + raccoon |
 | iPhone 11 (backup) | `sleepy-scavenger` | Dormant raccoon |
 | iPad | `parchment-pilferer` | Raccoon behavior |

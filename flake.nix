@@ -10,6 +10,10 @@
     nixpkgs-unstable.url = "github:nixos/nixpkgs/nixpkgs-unstable";
     # Systems
     nixos-hardware.url = "github:nixos/nixos-hardware";
+    # Apple Silicon hardware stack for pandaemonium. Keep Aurora's own nixpkgs
+    # input: its kernel, Mesa and platform packages are built against that pin
+    # and served from Aurora's binary cache.
+    aurora.url = "github:aurora-silicon/nixos-aurora/channel-testing";
     darwin = {
       # Keep version in sync with nixpkgs
       url = "github:lnl7/nix-darwin/nix-darwin-26.11";
@@ -35,6 +39,12 @@
       url = "github:aviraccoon/forepaw/v0.4.0";
       inputs.nixpkgs.follows = "nixpkgs-unstable";
     };
+    # Declarative KDE Plasma settings for Home Manager.
+    plasma-manager = {
+      url = "github:nix-community/plasma-manager";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.home-manager.follows = "home-manager";
+    };
   };
 
   outputs =
@@ -44,6 +54,8 @@
       nixpkgs-unstable,
       darwin,
       home-manager,
+      aurora,
+      plasma-manager,
       ...
     }@inputs:
     let
@@ -149,7 +161,7 @@
                 home-manager.useGlobalPkgs = true;
                 home-manager.backupFileExtension = "backup";
                 home-manager.extraSpecialArgs = {
-                  inherit pkgs-unstable;
+                  inherit pkgs-unstable plasma-manager;
                   inherit (config) systemFlakeDir;
                   android-skills = inputs.android-skills;
                   forepawStable = inputs.forepaw.packages.${system}.default;
@@ -160,19 +172,22 @@
           ];
         };
 
-      # Helper to create NixOS configurations with common settings
+      # Helper to create NixOS configurations with common settings. Hosts on a
+      # different nixpkgs pin (Aurora) pass `nixpkgsInput` and extra modules.
       mkNixosHost =
         {
           machine,
           system ? "aarch64-linux",
+          nixpkgsInput ? nixpkgs,
+          extraModules ? [ ],
         }:
         let
           pkgs-unstable = pkgs-unstable-for system;
         in
-        nixpkgs.lib.nixosSystem {
+        nixpkgsInput.lib.nixosSystem {
           inherit system;
           specialArgs = { inherit inputs self pkgs-unstable; };
-          modules = [
+          modules = extraModules ++ [
             machine
             home-manager.nixosModules.home-manager
             (
@@ -182,7 +197,7 @@
                 home-manager.useGlobalPkgs = true;
                 home-manager.backupFileExtension = "backup";
                 home-manager.extraSpecialArgs = {
-                  inherit pkgs-unstable;
+                  inherit pkgs-unstable plasma-manager;
                   inherit (config) systemFlakeDir;
                   android-skills = inputs.android-skills;
                   forepawStable = inputs.forepaw.packages.${system}.default;
@@ -190,6 +205,41 @@
               }
             )
             inputs.sops-nix.nixosModules.sops
+          ];
+        };
+
+      # Aurora NixOS host: the installer's module stack on Aurora's own pinned
+      # nixpkgs and overlays.
+      mkAuroraHost =
+        {
+          machine,
+          system ? "aarch64-linux",
+        }:
+        mkNixosHost {
+          inherit machine system;
+          nixpkgsInput = aurora.inputs.nixpkgs;
+          extraModules = [
+            aurora.inputs.apple-silicon.nixosModules.default
+            aurora.nixosModules.default
+            aurora.nixosModules.image
+            aurora.nixosModules.installed
+            (
+              {
+                config,
+                ...
+              }:
+              {
+                nixpkgs.overlays = [
+                  aurora.inputs.apple-silicon.overlays.default
+                  aurora.overlays.default
+                ];
+                nix.registry.nixpkgs.flake = aurora.inputs.nixpkgs.lib.mkDefault aurora.inputs.nixpkgs;
+                aurora.update.flake = "${config.systemFlakeDir}#${config.networking.hostName}";
+                # Aurora hosts evaluate on Aurora's pinned nixpkgs, not this flake's;
+                # disable Home Manager's release check for that mismatch.
+                hm.home.enableNixpkgsReleaseCheck = false;
+              }
+            )
           ];
         };
     in
@@ -203,6 +253,10 @@
 
       nixosConfigurations."phantom-tanuki" = mkNixosHost {
         machine = ./machines/phantom-tanuki;
+      };
+
+      nixosConfigurations."pandaemonium" = mkAuroraHost {
+        machine = ./machines/pandaemonium;
       };
     };
 }
