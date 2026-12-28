@@ -161,6 +161,10 @@
         greedy = true;
       }
       {
+        name = "herdr-app"; # Agent orchestrator
+        greedy = true;
+      }
+      {
         name = "heroic"; # Game launcher
         greedy = true;
       }
@@ -214,6 +218,10 @@
       }
       {
         name = "pallotron-yubiswitch"; # YubiKey Nano toggle
+        greedy = true;
+      }
+      {
+        name = "parsec"; # Remote desktop
         greedy = true;
       }
       {
