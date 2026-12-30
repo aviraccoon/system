@@ -25,7 +25,7 @@ import {
 import { markPending } from "../shared/pending-work";
 import { WakeDelivery } from "../shared/wake-delivery";
 import type { AgentConfig } from "./agents";
-import { failureReason, getFinalOutput, resultFailed, runSingleAgent, type SingleResult } from "./rpc";
+import { failureReason, finalAnswerText, getFinalOutput, resultFailed, runSingleAgent, type SingleResult } from "./rpc";
 
 export type RunStatus = "running" | "done" | "failed" | "cancelled";
 
@@ -166,6 +166,10 @@ export function orderRuns<T extends { status: RunStatus; startedAt: number }>(ru
     if (b.status === "running" && a.status !== "running") return 1;
     return b.startedAt - a.startedAt;
   });
+}
+
+function settledOutput(result: SingleResult, previous: string): string {
+  return resultFailed(result) ? failureReason(result, previous) : finalAnswerText(result.messages);
 }
 
 /** The live runs of one extension instance, and the tools that read them. */
@@ -316,7 +320,7 @@ export class BackgroundRuns {
     if (result?.sessionFile && result.sessionFile !== run.sessionFile) {
       run.sessionFile = result.sessionFile;
     }
-    if (result) run.output = failureReason(result, run.output);
+    if (result) run.output = settledOutput(result, run.output);
     const seconds = Math.floor(Date.now() / 1000);
     try {
       const markers =

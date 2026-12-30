@@ -14,6 +14,7 @@ import { type ExtensionContext, type ThemeColor, withFileMutationQueue } from "@
 import { createDebugLogger } from "../shared/debug";
 import { loadConfig, parseAutoPick, parseRef, resolveRoleChain, type ThinkingLevel } from "../shared/model-roles";
 import { SANDBOX_COMMAND_ENV } from "../shared/sandbox";
+import { activeTerminalBackend } from "../shared/terminal-backends";
 import type { AgentConfig, AgentSource } from "./agents";
 import { targetRouteKey } from "./auto-pick";
 import { prepareAttemptTargets, retryAttemptTarget } from "./auto-pick-io";
@@ -28,6 +29,7 @@ import {
   planAgentTargets,
   targetArgs,
 } from "./target";
+import { directRpcProcess, type RpcProcess, startRelayProcess, subagentEnvDiff } from "./terminal-transport";
 import { type NudgeState, steerNudge, taskWithBudget } from "./turn-budget";
 
 const SUBAGENT_SESSION_DIR = path.join(os.homedir(), ".pi", "agent", "subagent-sessions");
@@ -523,10 +525,8 @@ interface RpcCommand {
   [key: string]: unknown;
 }
 
-export function writeRpcCommand(proc: ReturnType<typeof spawn>, cmd: RpcCommand): void {
-  const stdin = proc.stdin;
-  if (!stdin) return;
-  stdin.write(`${JSON.stringify(cmd)}\n`);
+function writeRpcCommand(proc: RpcProcess, cmd: RpcCommand): void {
+  proc.write(cmd);
 }
 
 export interface AttemptPlanRunDeps {
@@ -716,6 +716,68 @@ export function exitStopReason(
   return stopReason;
 }
 
+interface AttemptLaunchInput {
+  agent: string;
+  invocation: { command: string; args: string[] };
+  cwd: string;
+  task: string;
+  env: NodeJS.ProcessEnv;
+  childEnv: Record<string, string | undefined>;
+  signal: AbortSignal | undefined;
+  result: SingleResult;
+}
+
+function markAttemptAborted(result: SingleResult): null {
+  result.exitCode = 1;
+  result.stopReason = "aborted";
+  return null;
+}
+
+function markAttemptSpawnFailed(result: SingleResult, agent: string, transport: string, error: unknown): null {
+  const message = error instanceof Error ? error.message : String(error);
+  debugLog("spawnError", 0, { agent, transport, message });
+  result.errorMessage = `spawn failed: ${message}`;
+  result.stderr += `spawn: ${message}\n`;
+  result.exitCode = 1;
+  return null;
+}
+
+function disposeProcess(proc: RpcProcess | null): void {
+  proc?.dispose();
+}
+
+async function launchAttemptProcess(
+  input: AttemptLaunchInput,
+): Promise<{ proc: RpcProcess; transport: string } | null> {
+  let transport = "none";
+  try {
+    const backend = activeTerminalBackend(input.env);
+    transport = backend?.name ?? "direct";
+    if (backend) {
+      const proc = await startRelayProcess({
+        agent: input.agent,
+        command: input.invocation.command,
+        args: input.invocation.args,
+        cwd: input.cwd,
+        task: input.task,
+        envDiff: subagentEnvDiff(input.env, input.childEnv),
+        launch: (request, launchSignal) => backend.launch(request, launchSignal),
+        signal: input.signal,
+      });
+      return { proc, transport };
+    }
+    const proc = directRpcProcess(
+      spawn(input.invocation.command, input.invocation.args, spawnOptions(input.cwd, input.childEnv)),
+    );
+    return { proc, transport };
+  } catch (error) {
+    if (input.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+      return markAttemptAborted(input.result);
+    }
+    return markAttemptSpawnFailed(input.result, input.agent, transport, error);
+  }
+}
+
 /** One attempt: spawn the child, stream its events, collect the result. */
 async function runSingleAgentAttempt(
   defaultCwd: string,
@@ -876,7 +938,7 @@ async function runSingleAgentAttempt(
   };
 
   // Build the steering handle
-  const createHandle = (proc: ReturnType<typeof spawn>): SubagentHandle => ({
+  const createHandle = (proc: RpcProcess): SubagentHandle => ({
     steer: async (message: string) => {
       if (!isStreaming) return;
       writeRpcCommand(proc, { type: "steer", message });
@@ -897,6 +959,7 @@ async function runSingleAgentAttempt(
   });
 
   let handle: SubagentHandle | null = null;
+  let created: RpcProcess | null = null;
 
   try {
     if (agent.systemPrompt.trim()) {
@@ -906,9 +969,22 @@ async function runSingleAgentAttempt(
       args.push("--append-system-prompt", tmpPromptPath);
     }
 
+    const invocation = getPiInvocation(args);
+    const launched = await launchAttemptProcess({
+      agent: agentName,
+      invocation,
+      cwd: effectiveCwd,
+      task,
+      env: process.env,
+      childEnv: spec.env,
+      signal,
+      result: currentResult,
+    });
+    if (!launched) return currentResult;
+    const proc = launched.proc;
+    created = proc;
+
     const exitCode = await new Promise<number>((resolve) => {
-      const invocation = getPiInvocation(args);
-      const proc = spawn(invocation.command, invocation.args, spawnOptions(effectiveCwd, spec.env));
       debugLog("spawn", 0, {
         agent: agentName,
         model: model ?? null,
@@ -917,6 +993,7 @@ async function runSingleAgentAttempt(
         args: invocation.args,
         pid: proc.pid ?? null,
         cwd: effectiveCwd,
+        transport: launched.transport,
         parentSandboxCommand: Boolean(process.env[SANDBOX_COMMAND_ENV]),
       });
       currentResult.pid = proc.pid;
@@ -1124,10 +1201,8 @@ async function runSingleAgentAttempt(
             // SIGTERM was previously used here, but its handler hard-codes exit 143, which
             // the parent read as a failure (isError = exitCode !== 0) and wrapped the
             // result as "Agent failed:" even on a successful run.
-            if (proc.stdin) {
-              proc.stdin.write(`${JSON.stringify({ type: "abort" })}\n`);
-              proc.stdin.end();
-            }
+            writeRpcCommand(proc, { type: "abort" });
+            proc.endStdin();
             // Escalation fallback if stdin-close doesn't exit the child within 3s.
             killTimer = setTimeout(() => {
               if (!proc.killed) {
@@ -1248,18 +1323,18 @@ async function runSingleAgentAttempt(
         }
       };
 
-      proc.stdout.on("data", (data: Buffer) => {
-        stdoutBuffer += data.toString();
+      proc.onStdout((data: string) => {
+        stdoutBuffer += data;
         const lines = stdoutBuffer.split("\n");
         stdoutBuffer = lines.pop() || "";
         for (const line of lines) processLine(line);
       });
 
-      proc.stderr.on("data", (data: Buffer) => {
-        stderrBuffer += data.toString();
+      proc.onStderr((data: string) => {
+        stderrBuffer += data;
       });
 
-      proc.on("close", (code: number | null) => {
+      proc.onClose((code: number | null) => {
         if (stdoutBuffer.trim()) processLine(stdoutBuffer);
         currentResult.stderr += stderrBuffer;
         if (killTimer) {
@@ -1277,7 +1352,7 @@ async function runSingleAgentAttempt(
         resolve(code ?? 0);
       });
 
-      proc.on("error", (err: Error) => {
+      proc.onError((err: Error) => {
         // A spawn failure emits this instead of close: without recording it, the
         // attempt resolves with empty everything and the failure is invisible.
         debugLog("spawnError", 0, {
@@ -1310,6 +1385,7 @@ async function runSingleAgentAttempt(
     if (reason) currentResult.stopReason = reason;
     return currentResult;
   } finally {
+    disposeProcess(created);
     cleanup();
     if (tmpPromptPath)
       try {

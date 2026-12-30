@@ -126,6 +126,12 @@ A background run is not killed when your turn is interrupted; it ends with the s
 
 Run ids start with `s-`; shell job ids start with `j-`.
 
+## Terminal visibility
+
+When pi runs inside a terminal manager with a backend, each subagent runs in its own terminal as a helper under the pi terminal instead of as hidden pipes. The shared backend layer detects the manager from the environment (`hc` is detected by `HC_TERMINAL_ID`); `PI_TERMINAL_BACKEND=off` forces direct pipes, and `PI_TERMINAL_BACKEND=hc` forces the hc backend even without the marker.
+
+The helper reports working, idle, blocked and done status through OSC 7501 and shows an append-only ANSI-styled transcript (status, tool calls and results, assistant text, thinking, steering) in the terminal manager's peek/preview. Typed lines in that terminal act on the child: plain text steers, `/model provider/modelId` switches the model, and `/stop` or `/abort` aborts the run. With or without a backend, results, usage, turn limits, gates and job records are the same because the relay carries the same RPC protocol.
+
 ## Limits
 
 - A call the gate would ask about is refused instead, and a sandboxed shell is bounded by its

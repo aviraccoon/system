@@ -122,6 +122,46 @@ describe("BackgroundRuns", () => {
     expect(listPending("sess-1")).toEqual([]);
   });
 
+  test("a successful run reports its answer, not the child's startup stderr", async () => {
+    const { pi, sent } = fakePi();
+    const runs = new BackgroundRuns(
+      pi,
+      spawnOf(
+        result({
+          messages: assistant("ok"),
+          stderr: 'Warning: No models match pattern "llama.cpp/foo:bar"\n',
+        }),
+      ),
+    );
+    const started = runs.start(ctxFor(dir), startArgs());
+    if ("error" in started) throw new Error(started.error);
+    await started.run.settled;
+
+    expect(started.run.status).toBe("done");
+    expect(started.run.output).toBe("ok");
+    expect(sent[0]?.message.content).toContain("ok");
+    expect(sent[0]?.message.content).not.toContain("Warning:");
+  });
+
+  test("a successful run joins all text parts of the final answer", async () => {
+    const { pi } = fakePi();
+    const split: SingleResult["messages"] = [
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "" },
+          { type: "text", text: "ok" },
+        ],
+      } as SingleResult["messages"][number],
+    ];
+    const runs = new BackgroundRuns(pi, spawnOf(result({ messages: split })));
+    const started = runs.start(ctxFor(dir), startArgs());
+    if ("error" in started) throw new Error(started.error);
+    await started.run.settled;
+
+    expect(started.run.output).toBe("ok");
+  });
+
   test("a failed run keeps the child's reason instead of saying no output", async () => {
     const { pi } = fakePi();
     const runs = new BackgroundRuns(
