@@ -75,6 +75,7 @@ async function started(
   sessionId = "s-test",
   ask: PolicyAsk = ASK,
   decisionsPath: string = join(dir, "policy-guard.log"),
+  notesDir?: string,
 ): Promise<Guard> {
   const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
   const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
@@ -123,7 +124,10 @@ async function started(
   } as unknown as ExtensionContext;
   const notices: string[] = [];
 
-  policyGuardExtension(pi, { ask, policyPath: () => policyFile, decisionsPath });
+  policyGuardExtension(
+    pi,
+    notesDir ? { ask, decisionsPath, notesDir } : { ask, policyPath: () => policyFile, decisionsPath },
+  );
   await handlers.get("session_start")?.({}, ctx);
   return {
     fire: async (event, payload) => {
@@ -171,6 +175,24 @@ describe("tool_call floor", () => {
     const reason = await blockReason("pnpm install --frozen-lockfile", "/Users/acme/acme-widgets");
     expect(reason).not.toContain("sh -lc");
     expect(reason).not.toContain("instead");
+  });
+
+  test("resolves the policy through a meta.json path target", async () => {
+    const notesDir = mkdtempSync(join(tmpdir(), "policy-target-"));
+    try {
+      const projectDir = join(notesDir, "alpha");
+      mkdirSync(join(projectDir, ".agents"), { recursive: true });
+      writeFileSync(join(projectDir, "meta.json"), JSON.stringify({ path: "/code/alpha" }));
+      writeFileSync(join(projectDir, ".agents", "policy.json"), JSON.stringify(POLICY));
+      const guard = await started("/code/alpha/src", "s-target", ASK, join(dir, "policy-guard.log"), notesDir);
+      const result = (await guard.fire("tool_call", { toolName: "bash", input: { command: "pnpm install" } })) as
+        | { block?: boolean; reason?: string }
+        | undefined;
+      expect(result?.block).toBe(true);
+      expect(result?.reason).toContain(`Rules: ${join(projectDir, ".agents", "policy.json")}`);
+    } finally {
+      rmSync(notesDir, { recursive: true, force: true });
+    }
   });
 
   test("the refusal names the file the rules live in, so a wrong clause is reportable", async () => {

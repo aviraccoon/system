@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -87,6 +87,84 @@ describe("journalDirFor", () => {
   it("names the root project when cwd has no basename", () => {
     expect(journalDirFor(notesDir, "/")).toBe(join(notesDir, "root"));
   });
+
+  const targets = [
+    { name: "bar-project", path: "/Users/foo/code/bar-project" },
+    { name: "nested", path: "/Users/foo/code/bar-project/src" },
+  ];
+
+  it("resolves a cwd inside a meta path target to that project", () => {
+    expect(journalDirFor(notesDir, "/Users/foo/code/bar-project/lib", [targets[0]])).toBe(
+      join(notesDir, "bar-project"),
+    );
+    expect(
+      journalDirFor(notesDir, "/Users/foo/code/bar-target", [{ name: "alias", path: "/Users/foo/code/bar-target" }]),
+    ).toBe(join(notesDir, "alias"));
+  });
+
+  it("picks the longest matching target and checks path boundaries", () => {
+    expect(journalDirFor(notesDir, "/Users/foo/code/bar-project/src/lib", targets)).toBe(join(notesDir, "nested"));
+    expect(journalDirFor(notesDir, "/Users/foo/code/bar-project-other/x", [targets[0]])).toBe(join(notesDir, "x"));
+  });
+
+  it("normalizes trailing slashes and Windows separators in targets and cwd", () => {
+    expect(
+      journalDirFor(notesDir, "/Users/foo/code/bar-project/src", [
+        { name: "bar-project", path: "/Users/foo/code/bar-project/" },
+      ]),
+    ).toBe(join(notesDir, "bar-project"));
+    expect(journalDirFor(notesDir, "C:\\work\\acme\\src", [{ name: "acme", path: "C:\\work\\acme" }])).toBe(
+      join(notesDir, "acme"),
+    );
+  });
+
+  it("a worktree stem beats a target match", () => {
+    expect(journalDirFor(notesDir, "/Users/foo/code/bar-project.worktrees/feat/x", targets)).toBe(
+      join(notesDir, "bar-project"),
+    );
+  });
+});
+
+describe("projectFor with notes meta targets", () => {
+  it("loads meta.json path targets from the notes tree, expands ~ and skips empty or missing paths", () => {
+    const notesDir = mkdtempSync(join(tmpdir(), "jc-targets-"));
+    try {
+      mkdirSync(join(notesDir, "acme"));
+      writeFileSync(join(notesDir, "acme", "meta.json"), JSON.stringify({ path: "~/code/acme" }));
+      mkdirSync(join(notesDir, "abs"));
+      writeFileSync(join(notesDir, "abs", "meta.json"), JSON.stringify({ path: "/work/abs" }));
+      mkdirSync(join(notesDir, "nopath"));
+      writeFileSync(join(notesDir, "nopath", "meta.json"), JSON.stringify({ description: "no path" }));
+      mkdirSync(join(notesDir, "empty"));
+      writeFileSync(join(notesDir, "empty", "meta.json"), JSON.stringify({ path: "" }));
+      expect(projectFor(notesDir, join(homedir(), "code/acme", "src"))).toEqual({
+        name: "acme",
+        dir: join(notesDir, "acme"),
+      });
+      expect(projectFor(notesDir, "/work/abs/src")).toEqual({ name: "abs", dir: join(notesDir, "abs") });
+      expect(projectFor(notesDir, "/elsewhere/appleroot")).toEqual({
+        name: "appleroot",
+        dir: join(notesDir, "appleroot"),
+      });
+    } finally {
+      rmSync(notesDir, { recursive: true, force: true });
+    }
+  });
+
+  it("follows a symlinked project directory like the mod does", () => {
+    const root = mkdtempSync(join(tmpdir(), "jc-target-link-"));
+    try {
+      const notesDir = join(root, "notes");
+      const external = join(root, "external");
+      mkdirSync(notesDir);
+      mkdirSync(external);
+      writeFileSync(join(external, "meta.json"), JSON.stringify({ path: "/work/alias" }));
+      symlinkSync(external, join(notesDir, "aliasdir"));
+      expect(projectFor(notesDir, "/work/alias/src")).toEqual({ name: "aliasdir", dir: join(notesDir, "aliasdir") });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("journalNotesDir", () => {
@@ -154,6 +232,53 @@ describe("projectFor", () => {
       name: "acme",
       dir: "/notes/llm/acme",
     });
+  });
+
+  it("resolves a subdirectory cwd through meta path targets", () => {
+    expect(projectFor("/notes/llm", "/code/acme/src", [{ name: "acme", path: "/code/acme" }])).toEqual({
+      name: "acme",
+      dir: "/notes/llm/acme",
+    });
+  });
+});
+
+describe("buildJournalParts with meta path targets", () => {
+  it("resolves a session started in a subdirectory of a declared target", async () => {
+    const notesDir = mkdtempSync(join(tmpdir(), "jc-target-parts-"));
+    try {
+      const projectDir = join(notesDir, "acme");
+      mkdirSync(projectDir);
+      writeFileSync(join(projectDir, "meta.json"), JSON.stringify({ description: "d", path: "/code/acme" }));
+      writeFileSync(join(projectDir, "2024-01-02-01-entry.md"), "ENTRY BODY");
+      const parts = await buildJournalParts(config(notesDir), "/code/acme/src/lib");
+      expect(parts.journals.join("\n")).toContain("ENTRY BODY");
+    } finally {
+      rmSync(notesDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("buildJournalParts other-project summaries", () => {
+  it("includes symlinked project dirs and skips unreadable entries", async () => {
+    const root = mkdtempSync(join(tmpdir(), "jc-other-summary-"));
+    try {
+      const notesDir = join(root, "notes");
+      const current = join(notesDir, "acme");
+      const external = join(root, "external");
+      const strayFile = join(root, "stray.txt");
+      mkdirSync(current, { recursive: true });
+      writeFileSync(join(current, "meta.json"), JSON.stringify({ description: "current", path: "/code/acme" }));
+      mkdirSync(external);
+      writeFileSync(join(external, "2024-01-02-01-linked-entry.md"), "LINKED ENTRY");
+      symlinkSync(external, join(notesDir, "linked"));
+      writeFileSync(strayFile, "not a dir");
+      symlinkSync(strayFile, join(notesDir, "badlink"));
+      const parts = await buildJournalParts(config(notesDir), "/code/acme");
+      expect(parts.metadata).toContain("Other project journals");
+      expect(parts.metadata).toContain("linked");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

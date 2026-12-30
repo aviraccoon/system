@@ -158,6 +158,8 @@ export interface PolicyGuardOverrides {
   ask?: PolicyAsk;
   /** Bypass the notes-tree lookup (tests): where this cwd's policy lives. */
   policyPath?: (cwd: string) => string;
+  /** Bypass the notes-tree config (tests): where project journals live. */
+  notesDir?: string;
   /** Where decisions are recorded (tests); defaults to the state directory. */
   decisionsPath?: string;
 }
@@ -247,7 +249,8 @@ export default function policyGuardExtension(pi: ExtensionAPI, overrides: Policy
   }
 
   const source = createPolicySource({
-    pathFor: (cwd) => overrides.policyPath?.(cwd) ?? join(projectFor(journalNotesDir(), cwd).dir, POLICY_FILE),
+    pathFor: (cwd) =>
+      overrides.policyPath?.(cwd) ?? join(projectFor(overrides.notesDir ?? journalNotesDir(), cwd).dir, POLICY_FILE),
     stat: (path) => {
       try {
         return { mtimeMs: statSync(path).mtimeMs };

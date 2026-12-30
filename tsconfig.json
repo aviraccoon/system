@@ -18,5 +18,5 @@
     }
   },
   "include": ["config/**/*.ts", "modules/**/*.ts", "scripts/**/*.ts"],
-  "exclude": ["**/node_modules", "config/llm/opencode-journal-plugin"]
+  "exclude": ["**/node_modules", "config/llm/opencode-journal-plugin", "**/gpui-kit.d.ts"]
 }

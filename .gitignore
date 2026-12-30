@@ -4,3 +4,5 @@
 .vscode/settings.json
 node_modules/
 result
+# Herdr writes API declaration files into mod folders.
+config/herdr/mods/*/gpui-kit.d.ts

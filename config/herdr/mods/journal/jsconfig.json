@@ -1,0 +1,20 @@
+{
+  "// why": [
+    "checkJs stays on so style method names and element APIs are checked against gpui-kit.d.ts.",
+    "strictNullChecks is off: view state is assigned in init, which TypeScript cannot see as definite assignment.",
+    "noImplicitAny is off: view methods pass runtime-shaped Herdr values (theme, callbacks) without JSDoc types, so theme keys are not checked either.",
+    "skipLibCheck is on: gpui-kit.d.ts Buffer/Crypto declarations do not typecheck under lib ES2022."
+  ],
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "checkJs": true,
+    "strict": true,
+    "strictNullChecks": false,
+    "noImplicitAny": false,
+    "skipLibCheck": true,
+    "noEmit": true
+  }
+}

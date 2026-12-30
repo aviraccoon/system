@@ -388,6 +388,17 @@ describe("discoverAgents", () => {
     expect(result.agents.find((a) => a.name === "verifier")?.source).toBe("notes");
     expect(result.notesDirs.neutral).toBe(neutral);
   });
+
+  test("notes resolve through a meta.json path target", () => {
+    const notesDir = makeDir("notes-root-target");
+    const neutral = makeDir("notes-root-target", "alpha", ".agents", "agents");
+    writeAgent(neutral, "t.md", { name: "target-agent", description: "target" }, "T");
+    writeFileSync(join(notesDir, "alpha", "meta.json"), JSON.stringify({ path: "/code/alpha" }));
+
+    const result = discoverAgents("/code/alpha/src", "user", notesDir);
+    expect(result.agents.find((a) => a.name === "target-agent")?.source).toBe("notes");
+    expect(result.notesDirs.neutral).toBe(neutral);
+  });
 });
 
 // ── buildToolDescription ──

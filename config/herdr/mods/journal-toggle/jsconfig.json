@@ -1,0 +1,20 @@
+{
+  "// why": [
+    "checkJs stays on so style method names and colors are checked against gpui-kit.d.ts.",
+    "strictNullChecks is off to match the shipped mod config: theme and layout node lookups in view code assume present values.",
+    "noImplicitAny is off: find helpers take runtime-shaped layout nodes without JSDoc types.",
+    "skipLibCheck is on: gpui-kit.d.ts Buffer/Crypto declarations do not typecheck under lib ES2022."
+  ],
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ES2022",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "checkJs": true,
+    "strict": true,
+    "strictNullChecks": false,
+    "noImplicitAny": false,
+    "skipLibCheck": true,
+    "noEmit": true
+  }
+}

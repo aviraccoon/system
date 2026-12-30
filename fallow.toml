@@ -7,6 +7,8 @@ entry = [
   "config/llm/pi/extensions/shared/journal-context.ts",
   "config/llm/mcp/web-search/index.ts",
   "config/llm/opencode-journal-plugin/index.ts",
+  "config/herdr/mods/journal/main.js",
+  "config/herdr/mods/journal-toggle/main.js",
   "config/llm/skills/mobile-devtools/scripts/mobile.ts",
   "config/llm/pi/benchmarks/advisory.ts",
   "config/llm/pi/benchmarks/draft.ts",
@@ -35,6 +37,9 @@ ignoreDependencies = [
   "@earendil-works/pi-tui",
   "@opencode-ai/plugin",
   "typebox",
+  "gpui-base",
+  "gpui-kit",
+  "herdr",
 ]
 
 ignoreBinaries = [

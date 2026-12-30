@@ -47,6 +47,7 @@
     llm.enable = true;
     forepaw.enable = true;
     zed.enable = true;
+    herdr.enable = true;
     fonts.enable = true;
     dev.enable = true;
     media.enable = true;

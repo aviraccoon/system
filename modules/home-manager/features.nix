@@ -9,6 +9,7 @@
     llm.enable = lib.mkEnableOption "LLM agent configuration (Claude Code, OpenCode, pi, llm-key)";
     forepaw.enable = lib.mkEnableOption "Forepaw desktop automation CLI and local-dev wrapper";
     zed.enable = lib.mkEnableOption "Zed editor settings";
+    herdr.enable = lib.mkEnableOption "Herdr app mods and layout";
     kde.enable = lib.mkEnableOption "KDE Plasma configuration (automatic light/dark theme)";
     fonts.enable = lib.mkEnableOption "Nerd Fonts for terminal emulators and editors";
     dev.enable = lib.mkEnableOption "development toolchains, language servers, linters and formatters";

@@ -257,8 +257,8 @@ export function findNearestProjectAgentDirs(cwd: string, home: string = os.homed
 }
 
 /** Private agent dirs for the project owning `cwd`, under the notes root.
- * The project resolves by cwd basename (worktree-aware), the journal gate's
- * rule, so pi should start in the repo root. */
+ * The project resolves from cwd via the shared journal resolver (worktree stem,
+ * meta.json path targets, then basename). */
 function notesAgentDirs(notesDir: string, cwd: string): AgentDirs {
   const projectDir = journalDirFor(notesDir, cwd);
   return {

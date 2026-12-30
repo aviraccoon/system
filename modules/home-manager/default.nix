@@ -58,6 +58,7 @@ in
     ./forepaw.nix
     ./git-hooks
     ./git.nix
+    ./herdr.nix
     ./iterm2.nix
     ./kde.nix
     ./lazygit.nix
