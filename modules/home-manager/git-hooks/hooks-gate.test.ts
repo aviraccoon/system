@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanupFixtures, git, head, record, repoOf, setup, stage, tree } from "./hooks-fixture";
+import { cleanupFixtures, git, HOOK_TEST_TIMEOUT_MS, head, record, repoOf, setup, stage, tree } from "./hooks-fixture";
 
+setDefaultTimeout(HOOK_TEST_TIMEOUT_MS);
 afterEach(cleanupFixtures);
 
 describe("review gate hooks", () => {

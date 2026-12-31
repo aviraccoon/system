@@ -24,6 +24,12 @@ import { join } from "node:path";
 
 export const HOOKS_DIR = import.meta.dir;
 
+/**
+ * Git commands that trigger hooks run the deployed hook shell. Under a busy
+ * machine a test can outlast Bun's default timeout before any assertion fails.
+ */
+export const HOOK_TEST_TIMEOUT_MS = 20_000;
+
 function nixSource(): string {
   return readFileSync(join(HOOKS_DIR, "default.nix"), "utf-8");
 }

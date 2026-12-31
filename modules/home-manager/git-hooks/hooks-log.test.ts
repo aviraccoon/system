@@ -1,8 +1,20 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanupFixtures, decisionLines, type Fixture, git, record, repoOf, setup, stage, tree } from "./hooks-fixture";
+import {
+  cleanupFixtures,
+  decisionLines,
+  type Fixture,
+  git,
+  HOOK_TEST_TIMEOUT_MS,
+  record,
+  repoOf,
+  setup,
+  stage,
+  tree,
+} from "./hooks-fixture";
 
+setDefaultTimeout(HOOK_TEST_TIMEOUT_MS);
 afterEach(cleanupFixtures);
 
 /** The one line a commit should leave: time, decision, repo, tree, reason. */

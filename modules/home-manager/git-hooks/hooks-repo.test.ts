@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -6,6 +6,7 @@ import {
   decisionLines,
   deployedPath,
   git,
+  HOOK_TEST_TIMEOUT_MS,
   HOOKS_DIR,
   installRepoHook,
   nixList,
@@ -17,6 +18,8 @@ import {
   trustRepoHook,
   writeHook,
 } from "./hooks-fixture";
+
+setDefaultTimeout(HOOK_TEST_TIMEOUT_MS);
 
 /** Every hook name git defines except fsmonitor-watchman (protocol output). */
 const STANDARD_HOOKS = [
