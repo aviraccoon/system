@@ -4,7 +4,7 @@
 // files it mirrors with, and a status/control view over every device in
 // devices.toml.
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import {
   type CliSpec,
@@ -13,12 +13,16 @@ import {
   type ParsedCli,
   runCli,
   parseCli as sharedParseCli,
+  stringList,
+  stringValue,
   UsageError,
 } from "../../shared/cli";
-import { collectDevice, RUNNER_PATTERN } from "./collect";
-import { type Device, loadMachine, paths } from "./config";
+import { collectDevice, RUNNER_PATTERN, realCollectDeps } from "./collect";
+import { type Device, loadMachine, type Machine, type Paths, paths, type Settings, type Target } from "./config";
+import type { FilterStats } from "./filters";
 import { computeRates, renderSide, type SideState } from "./format";
-import { generateFilter, runBackup } from "./run";
+import { realObserveDeps } from "./guards";
+import { type GeneratedFilter, generateFilter, runBackup } from "./run";
 
 const FLAGS: FlagSpec[] = [
   {
@@ -87,7 +91,10 @@ const COMMANDS: CommandSpec<void, number, Cli>[] = [
       min: 0,
       max: 0,
       run: async (_ctx, _args, cli) =>
-        runBackup({ dryRun: cli.dryRun, only: cli.only, destination: cli.destination, path: cli.path }),
+        runBackup(
+          { dryRun: cli.dryRun, only: cli.only, destination: cli.destination, path: cli.path },
+          { observeDeps: realObserveDeps(), fetch },
+        ),
     },
   },
   {
@@ -95,7 +102,7 @@ const COMMANDS: CommandSpec<void, number, Cli>[] = [
     args: "status",
     summary: "progress, timers and the last log line, per device",
     flags: ["watch", "interval", "json", "device"],
-    handler: { min: 0, max: 0, run: async (_ctx, _args, cli) => status(cli) },
+    handler: { min: 0, max: 0, run: async (_ctx, _args, cli) => status(cli, realStatusDeps()) },
   },
   {
     name: "pause",
@@ -123,7 +130,7 @@ const COMMANDS: CommandSpec<void, number, Cli>[] = [
     args: "filters [<target>]",
     summary: "print the generated rclone filters for a target",
     flags: ["path"],
-    handler: { min: 0, max: 1, run: async (_ctx, _args, cli) => printFilters(cli) },
+    handler: { min: 0, max: 1, run: async (_ctx, _args, cli) => printFilters(cli, realFilterDeps()) },
   },
 ];
 
@@ -154,14 +161,6 @@ export interface Cli {
   only?: string;
   destination?: string;
   path: string[];
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function stringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
 /** Build the typed view; throws `UsageError` on a bad value. */
@@ -204,7 +203,21 @@ function unitArgs(device: Device): string[] {
   return device.units.map((entry) => entry.unit);
 }
 
-function ssh(host: string, command: string): { ok: boolean; out: string; reason?: "ssh" | "command" } {
+export type SshFn = (host: string, command: string) => SshResult;
+
+export interface SshResult {
+  ok: boolean;
+  out: string;
+  reason?: "ssh" | "command";
+}
+
+export interface ControlDeps {
+  paths: () => Paths;
+  ssh: SshFn;
+  exec: (command: string, args: string[]) => void;
+}
+
+function ssh(host: string, command: string): SshResult {
   try {
     const out = execFileSync("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, command], {
       encoding: "utf8",
@@ -218,185 +231,274 @@ function ssh(host: string, command: string): { ok: boolean; out: string; reason?
   }
 }
 
-function note(device: Device, result: { ok: boolean; reason?: string }, okText: string, failVerb: string): string {
+function note(device: Device, result: SshResult, okText: string, failVerb: string): string {
   if (result.ok) return `${device.name}: ${okText}`;
   return result.reason === "command" ? `${device.name}: ${failVerb} failed` : `${device.name}: ssh failed`;
 }
 
-export function control(command: string, devices: Device[]): string[] {
-  const p = paths();
+function localStop(deps: ControlDeps): string {
+  let matched = false;
+  for (const pattern of [RUNNER_PATTERN, "rclone sync"]) {
+    try {
+      deps.exec("pkill", ["-f", pattern]);
+      matched = true;
+    } catch {
+      // nothing matched
+    }
+  }
+  return matched ? "local: stopped in-flight job(s)" : "local: nothing was running";
+}
+
+function controlLocal(command: string, p: Paths, deps: ControlDeps): string | undefined {
+  switch (command) {
+    case "pause":
+      mkdirSync(p.dir, { recursive: true });
+      writeFileSync(p.pause, "");
+      return `local: paused (${p.pause})`;
+    case "resume":
+      if (!existsSync(p.pause)) return "local: was not paused";
+      rmSync(p.pause);
+      return "local: resumed";
+    case "stop":
+      return localStop(deps);
+    default:
+      return undefined;
+  }
+}
+
+function controlSystemd(device: Device, command: string, runSsh: SshFn): string | undefined {
+  const host = device.ssh ?? "";
+  const units = unitArgs(device);
+  if (command === "pause") {
+    const result = runSsh(host, 'mkdir -p "$HOME/.config/raccache" && touch "$HOME/.config/raccache/pause"');
+    return note(device, result, "paused", "pause");
+  }
+  if (command === "resume") {
+    return note(device, runSsh(host, 'rm -f "$HOME/.config/raccache/pause"'), "resumed", "resume");
+  }
+  if (command === "stop") {
+    const result = runSsh(host, `systemctl --user stop ${units.map((u) => `${u}.service`).join(" ")}`);
+    return note(device, result, "stopped in-flight job(s)", "stop");
+  }
+  return undefined;
+}
+
+function controlAgent(device: Device, command: string, runSsh: SshFn): string {
+  const host = device.ssh ?? "";
+  const result = runSsh(host, `raccache ${command}`);
+  return note(device, result, result.out || `${command} ok`, command);
+}
+
+export function control(command: string, devices: Device[], deps: ControlDeps): string[] {
+  const p = deps.paths();
+  const runSsh = deps.ssh;
   const notes: string[] = [];
-
   for (const device of devices) {
-    if (device.local) {
-      if (command === "pause") {
-        mkdirSync(p.dir, { recursive: true });
-        writeFileSync(p.pause, "");
-        notes.push(`local: paused (${p.pause})`);
-      } else if (command === "resume") {
-        if (existsSync(p.pause)) {
-          rmSync(p.pause);
-          notes.push("local: resumed");
-        } else {
-          notes.push("local: was not paused");
-        }
-      } else if (command === "stop") {
-        let matched = false;
-        for (const pattern of [RUNNER_PATTERN, "rclone sync"]) {
-          try {
-            execFileSync("pkill", ["-f", pattern]);
-            matched = true;
-          } catch {
-            // nothing matched
-          }
-        }
-        notes.push(matched ? "local: stopped in-flight job(s)" : "local: nothing was running");
-      } else if (command === "run") {
-        if (existsSync(p.pause)) {
-          notes.push("local: paused — not starting (run: raccache resume)");
-        } else {
-          spawn(process.execPath, [import.meta.path, "run"], { detached: true, stdio: "ignore" }).unref();
-          notes.push("local: started");
-        }
-      }
-      continue;
-    }
-
-    const host = device.ssh ?? "";
-    if (device.units.length > 0) {
-      const units = unitArgs(device);
-      if (command === "pause") {
-        notes.push(
-          note(
-            device,
-            ssh(host, 'mkdir -p "$HOME/.config/raccache" && touch "$HOME/.config/raccache/pause"'),
-            "paused",
-            "pause",
-          ),
-        );
-      } else if (command === "resume") {
-        notes.push(note(device, ssh(host, 'rm -f "$HOME/.config/raccache/pause"'), "resumed", "resume"));
-      } else if (command === "stop") {
-        notes.push(
-          note(
-            device,
-            ssh(host, `systemctl --user stop ${units.map((u) => `${u}.service`).join(" ")}`),
-            "stopped in-flight job(s)",
-            "stop",
-          ),
-        );
-      } else if (command === "run") {
-        const probe = ssh(host, 'test -e "$HOME/.config/raccache/pause" && echo yes || echo no');
-        if (!probe.ok) {
-          notes.push(note(device, probe, "", "pause check"));
-        } else if (probe.out === "yes") {
-          notes.push(`${device.name}: paused — not starting (run: raccache resume)`);
-        } else {
-          const starts = units.map((u) => `${u}.service`).join(" ");
-          notes.push(note(device, ssh(host, `systemctl --user start --no-block ${starts}`), "started", "start"));
-        }
-      }
-      continue;
-    }
-
-    // A device that runs raccache: ask it to act on itself.
-    if (command === "run") {
-      const probe = ssh(host, "command -v raccache >/dev/null 2>&1 && echo ok || echo missing");
-      if (!probe.ok) {
-        notes.push(note(device, probe, "", "start"));
-      } else if (probe.out !== "ok") {
-        notes.push(`${device.name}: raccache not installed`);
-      } else {
-        const result = ssh(host, "nohup raccache run >/dev/null 2>&1 & echo started");
-        notes.push(note(device, result, result.out || "started", "start"));
-      }
-    } else {
-      const result = ssh(host, `raccache ${command}`);
-      notes.push(note(device, result, result.out || `${command} ok`, command));
-    }
+    const line = device.local
+      ? controlLocal(command, p, deps)
+      : device.units.length > 0
+        ? controlSystemd(device, command, runSsh)
+        : controlAgent(device, command, runSsh);
+    if (line !== undefined) notes.push(line);
   }
   return notes;
 }
 
-async function printFilters(cli: Cli): Promise<number> {
-  const p = paths();
-  const machine = loadMachine(p);
+export function realControlDeps(): ControlDeps {
+  return {
+    paths: () => paths(),
+    ssh,
+    exec: (command, args) => {
+      execFileSync(command, args);
+    },
+  };
+}
+
+export interface FilterDeps {
+  paths: () => Paths;
+  loadMachine: (p: Paths) => Machine;
+  generateFilter: (target: Target, settings: Settings, p: Paths, slice?: string[]) => GeneratedFilter;
+  log: (line: string) => void;
+  error: (line: string) => void;
+}
+
+function filterStatsLine(stats: FilterStats): string {
+  return (
+    `${stats.gitignore} from ${stats.repos} repos, ${stats.user} from ignore, ` +
+    `${stats.include} includes, ${stats.exclude} excludes` +
+    `${stats.slice > 0 ? `, ${stats.slice} slice` : ""}`
+  );
+}
+
+function printTargetFilter(
+  target: Target,
+  machine: Machine,
+  p: Paths,
+  slice: string[],
+  makeFilter: FilterDeps["generateFilter"],
+  log: (line: string) => void,
+  error: (line: string) => void,
+): boolean {
+  const { file, rules, repoErrors } = makeFilter(target, machine.settings, p, slice);
+  log(`--- ${target.dest}  (${target.src}) → ${file}`);
+  for (const warning of repoErrors) error(`warn: ${warning}`);
+  for (const problem of rules.errors) error(`error: ${problem}`);
+  log(filterStatsLine(rules.stats));
+  for (const line of rules.lines) log(line);
+  return rules.errors.length > 0;
+}
+
+export function printFilters(cli: Cli, deps: FilterDeps): number {
+  const p = deps.paths();
+  const machine = deps.loadMachine(p);
+  const log = deps.log;
+  const error = deps.error;
   if (machine.errors.length > 0) {
-    for (const error of machine.errors) console.error(`error: ${error}`);
+    for (const message of machine.errors) error(`error: ${message}`);
     return 1;
   }
   const selected = cli.target ? machine.targets.filter((entry) => entry.dest === cli.target) : machine.targets;
   if (selected.length === 0) {
-    console.error(`error: no target named '${cli.target}'`);
+    error(`error: no target named '${cli.target}'`);
     return 1;
   }
+  const makeFilter = deps.generateFilter;
   let rc = 0;
   for (const target of selected) {
-    const { file, rules, repoErrors } = generateFilter(target, machine.settings, p, cli.path);
-    console.log(`--- ${target.dest}  (${target.src}) → ${file}`);
-    for (const warning of repoErrors) console.error(`warn: ${warning}`);
-    for (const error of rules.errors) console.error(`error: ${error}`);
-    console.log(
-      `${rules.stats.gitignore} from ${rules.stats.repos} repos, ${rules.stats.user} from ignore, ` +
-        `${rules.stats.include} includes, ${rules.stats.exclude} excludes` +
-        `${rules.stats.slice > 0 ? `, ${rules.stats.slice} slice` : ""}`,
-    );
-    for (const line of rules.lines) console.log(line);
-    if (rules.errors.length > 0) rc = 1;
+    if (printTargetFilter(target, machine, p, cli.path, makeFilter, log, error)) rc = 1;
   }
   return rc;
 }
 
-function snapshot(devices: Device[]): Array<{ name: string; local: boolean; state: SideState }> {
-  return devices.map((device) => ({ name: device.name, local: device.local, state: collectDevice(device) }));
+export function realFilterDeps(): FilterDeps {
+  return {
+    paths: () => paths(),
+    loadMachine: (p) => loadMachine(p),
+    generateFilter: (target, settings, p, slice) => generateFilter(target, settings, p, slice),
+    log: (line) => console.log(line),
+    error: (line) => console.error(line),
+  };
 }
 
-async function status(cli: Cli): Promise<number> {
-  const p = paths();
-  const machine = loadMachine(p);
-  const { devices, unknown } = selectDevices(machine.devices, cli.devices);
-  for (const name of unknown) console.error(`error: unknown device '${name}'`);
-  if (devices.length === 0) return 1;
+export interface StatusDeps {
+  paths: () => Paths;
+  loadMachine: (p: Paths) => Machine;
+  collect: (device: Device) => SideState;
+  log: (line: string) => void;
+  error: (line: string) => void;
+  write: (text: string) => void;
+  isTTY: boolean;
+  installSignals: (handler: (signal: NodeJS.Signals) => void) => void;
+  exit: (code: number) => void;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+}
 
-  const tty = cli.watch && !cli.json && Boolean(process.stdout.isTTY);
-  if (tty) {
-    // Live dashboard: take over the terminal (alternate screen) so frames never
-    // pollute scrollback, and restore it on exit.
-    process.stdout.write("\u001b[?1049h");
-    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-      process.once(signal, () => {
-        process.stdout.write("\u001b[?1049l");
-        process.exit(128 + (signal === "SIGINT" ? 2 : signal === "SIGTERM" ? 15 : 1));
-      });
-    }
+function snapshot(
+  devices: Device[],
+  collect: (device: Device) => SideState,
+): Array<{ name: string; local: boolean; state: SideState }> {
+  return devices.map((device) => ({ name: device.name, local: device.local, state: collect(device) }));
+}
+
+function installExitSignals(write: (text: string) => void, deps: StatusDeps): void {
+  const exit = deps.exit;
+  const handle = (signal: NodeJS.Signals) => {
+    write("\u001b[?1049l");
+    exit(128 + (signal === "SIGINT" ? 2 : signal === "SIGTERM" ? 15 : 1));
+  };
+  deps.installSignals(handle);
+}
+
+function selectedStatusDevices(
+  devices: Device[],
+  names: string[],
+  error: (line: string) => void,
+): Device[] | undefined {
+  const selected = selectDevices(devices, names);
+  for (const name of selected.unknown) error(`error: unknown device '${name}'`);
+  return selected.devices.length > 0 ? selected.devices : undefined;
+}
+
+function takeOverTerminal(cli: Cli, deps: StatusDeps, write: (text: string) => void): boolean {
+  const tty = cli.watch && !cli.json && deps.isTTY;
+  if (!tty) return false;
+  // Live dashboard: take over the terminal (alternate screen) so frames never
+  // pollute scrollback, and restore it on exit.
+  write("\u001b[?1049h");
+  installExitSignals(write, deps);
+  return true;
+}
+
+function renderFrame(current: ReturnType<typeof snapshot>, previous: Map<string, SideState>, now: number): string {
+  const date = new Date(now);
+  return current
+    .map((entry) => renderSide(entry.state, computeRates(previous.get(entry.name), entry.state), date))
+    .join("\n\n");
+}
+
+export async function status(cli: Cli, deps: StatusDeps): Promise<number> {
+  const p = deps.paths();
+  const machine = deps.loadMachine(p);
+  const error = deps.error;
+  const devices = selectedStatusDevices(machine.devices, cli.devices, error);
+  if (!devices) return 1;
+
+  const write = deps.write;
+  const log = deps.log;
+  const tty = takeOverTerminal(cli, deps, write);
+  const collect = deps.collect;
+  const sleep = deps.sleep;
+  const now = deps.now;
+  if (cli.json) {
+    log(JSON.stringify({ at: now(), devices: snapshot(devices, collect) }, null, 2));
+    return 0;
   }
+
   let previous = new Map<string, SideState>();
+  const renderPass = () => {
+    const current = snapshot(devices, collect);
+    if (tty) write("\u001b[H\u001b[2J");
+    log(renderFrame(current, previous, now()));
+    previous = new Map(current.map((entry) => [entry.name, entry.state]));
+  };
   try {
-    for (;;) {
-      const current = snapshot(devices);
-      if (cli.json) {
-        console.log(JSON.stringify({ at: Date.now(), devices: current }, null, 2));
-        return 0;
-      }
-      const blocks = current.map((entry) =>
-        renderSide(entry.state, computeRates(previous.get(entry.name), entry.state), new Date()),
-      );
-      if (tty) process.stdout.write("\u001b[H\u001b[2J");
-      console.log(blocks.join("\n\n"));
-      if (!cli.watch) return 0;
-      previous = new Map(current.map((entry) => [entry.name, entry.state]));
-      await Bun.sleep(cli.interval * 1000);
+    renderPass();
+    while (cli.watch) {
+      await sleep(cli.interval * 1000);
+      renderPass();
     }
+    return 0;
   } finally {
-    if (tty) process.stdout.write("\u001b[?1049l");
+    if (tty) write("\u001b[?1049l");
   }
+}
+
+export function realStatusDeps(): StatusDeps {
+  return {
+    paths: () => paths(),
+    loadMachine: (p) => loadMachine(p),
+    collect: (device) => collectDevice(device, realCollectDeps()),
+    log: (line) => console.log(line),
+    error: (line) => console.error(line),
+    write: (text) => {
+      process.stdout.write(text);
+    },
+    isTTY: Boolean(process.stdout.isTTY),
+    installSignals: (handler) => {
+      for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, () => handler(signal));
+    },
+    exit: (code) => process.exit(code),
+    sleep: (ms) => Bun.sleep(ms),
+    now: Date.now,
+  };
 }
 
 /** Apply a control command to the selected devices; 1 when a name is unknown. */
 function controlAll(command: string, cli: Cli): number {
   const { devices, unknown } = selectDevices(loadMachine(paths()).devices, cli.devices);
   for (const name of unknown) console.error(`error: unknown device '${name}'`);
-  for (const line of control(command, devices)) console.log(line);
+  for (const line of control(command, devices, realControlDeps())) console.log(line);
   return unknown.length > 0 ? 1 : 0;
 }
 

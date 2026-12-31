@@ -2,7 +2,7 @@
 
 import type { HarvestClient, HarvestCompany, HarvestUser, ProjectAssignment, TimeEntry } from "./api";
 import type { Alias, HarvestCache, HarvestConfig } from "./config";
-import { backupPath, isFresh } from "./config";
+import { BACKUP_DIR, backupPath, isFresh } from "./config";
 import {
   buildCreateEntryBody,
   clockTime,
@@ -103,6 +103,22 @@ async function ensureTasks(deps: Deps, projectId: number): Promise<{ id: number;
 
 function fail(message: string): never {
   throw new Error(message);
+}
+
+function parseEntryId(input: string): number {
+  const id = Number(input);
+  if (!Number.isInteger(id) || id <= 0) fail(`bad entry id "${input}"`);
+  return id;
+}
+
+function parsePositiveHours(input: string): number {
+  const hours = parseHours(input);
+  if (hours === null || hours <= 0) fail(`bad hours "${input}" (use e.g. 1.5, 1:30, 90m)`);
+  return hours;
+}
+
+function countPhrase(count: number): string {
+  return `${count} ${count === 1 ? "entry" : "entries"}`;
 }
 
 /** True when the note contains an http(s) URL. */
@@ -245,6 +261,10 @@ function entryLines(e: TimeEntry, deps: Deps, currency: string | null, conceal: 
   return withNotes(`  ${e.id}  ${formatHours(e.hours)}${marker}  ${entryLabel(e)}${money}`, e.notes);
 }
 
+function sortedEntryLines(entries: TimeEntry[], deps: Deps, currency: string | null, conceal: boolean): string[] {
+  return [...entries].sort((a, b) => a.id - b.id).flatMap((e) => entryLines(e, deps, currency, conceal));
+}
+
 async function stopRunning(deps: Deps): Promise<TimeEntry[]> {
   const running = await runningEntries(deps);
   const stopped: TimeEntry[] = [];
@@ -254,6 +274,28 @@ async function stopRunning(deps: Deps): Promise<TimeEntry[]> {
   return stopped;
 }
 
+function elapsedFields(
+  entry: TimeEntry,
+  nowMs: number,
+): { elapsed: string; totalElapsed: string | null; elapsedLabel: string } {
+  const elapsedMs = entryElapsedMs(entry, nowMs);
+  if (elapsedMs === null) return { elapsed: "?", totalElapsed: null, elapsedLabel: "?" };
+  const elapsed = formatElapsedMs(elapsedMs);
+  const totalElapsed = formatElapsedMs(entry.hours_without_timer * 3600_000 + elapsedMs);
+  const elapsedLabel = entry.hours_without_timer > 0 ? `${totalElapsed} (${elapsed} running)` : elapsed;
+  return { elapsed, totalElapsed, elapsedLabel };
+}
+
+function timerSince(entry: TimeEntry): string {
+  if (entry.timer_started_at) return `since ${clockTime(new Date(entry.timer_started_at))}`;
+  if (entry.started_time) return `since ${entry.started_time}`;
+  return "";
+}
+
+function staleSuffix(entry: TimeEntry, now: Date): string {
+  return entry.spent_date !== localDateString(now) ? ` — STALE (started ${entry.spent_date}, run harvest stop)` : "";
+}
+
 export async function cmdStatus(deps: Deps, opts: { conceal?: boolean } = {}): Promise<CmdResult> {
   const conceal = opts.conceal === true;
   const running = await runningEntries(deps);
@@ -261,34 +303,22 @@ export async function cmdStatus(deps: Deps, opts: { conceal?: boolean } = {}): P
   const currency = await ensureCurrency(deps);
   const lines: string[] = [];
   let runningJson: Record<string, unknown> | null = null;
-  if (running.length > 0) {
-    const entry = running[0];
-    if (!entry) fail("running entry vanished");
-    const elapsedMs = entryElapsedMs(entry, deps.now.getTime());
-    const elapsed = elapsedMs === null ? "?" : formatElapsedMs(elapsedMs);
-    const totalElapsed = elapsedMs === null ? null : formatElapsedMs(entry.hours_without_timer * 3600_000 + elapsedMs);
-    const elapsedLabel =
-      totalElapsed !== null && entry.hours_without_timer > 0 ? `${totalElapsed} (${elapsed} running)` : elapsed;
-    const since = entry.timer_started_at
-      ? `since ${clockTime(new Date(entry.timer_started_at))}`
-      : entry.started_time
-        ? `since ${entry.started_time}`
-        : "";
-    const stale =
-      entry.spent_date !== localDateString(deps.now) ? ` — STALE (started ${entry.spent_date}, run harvest stop)` : "";
-    lines.push(`▶ ${entryLabel(entry)} ${elapsedLabel} ${since}${stale}`.trimEnd());
-    if (entry.notes) lines.push(`  ${entry.notes}`);
-    runningJson = { ...entry, elapsed, totalElapsed };
+  const runningEntry = running[0];
+  if (runningEntry) {
+    const { elapsed, totalElapsed, elapsedLabel } = elapsedFields(runningEntry, deps.now.getTime());
+    lines.push(
+      `▶ ${entryLabel(runningEntry)} ${elapsedLabel} ${timerSince(runningEntry)}${staleSuffix(runningEntry, deps.now)}`.trimEnd(),
+    );
+    if (runningEntry.notes) lines.push(`  ${runningEntry.notes}`);
+    runningJson = { ...runningEntry, elapsed, totalElapsed };
   } else {
     lines.push("no timer running");
   }
   const todaySum = sumMoney(today, deps.cfg);
   lines.push(
-    `today: ${formatHours(todaySum.hours)} (${today.length} ${today.length === 1 ? "entry" : "entries"})${moneySuffix(todaySum, currency, deps.cfg, conceal)}`,
+    `today: ${formatHours(todaySum.hours)} (${countPhrase(today.length)})${moneySuffix(todaySum, currency, deps.cfg, conceal)}`,
   );
-  for (const e of [...today].sort((a, b) => a.id - b.id)) {
-    lines.push(...entryLines(e, deps, currency, conceal));
-  }
+  for (const e of sortedEntryLines(today, deps, currency, conceal)) lines.push(e);
   return {
     text: lines.join("\n"),
     json: { running: runningJson, today, total: totalHours(today), totalAmount: todaySum.amount },
@@ -373,8 +403,7 @@ function lastStopped(entries: TimeEntry[]): TimeEntry | undefined {
 export async function cmdResume(deps: Deps, entryId?: string): Promise<CmdResult> {
   let target: TimeEntry;
   if (entryId !== undefined) {
-    const id = Number(entryId);
-    if (!Number.isInteger(id) || id <= 0) fail(`bad entry id "${entryId}"`);
+    const id = parseEntryId(entryId);
     target = await deps.getApi().timeEntry(id);
   } else {
     const candidate = lastStopped(await todayEntries(deps));
@@ -412,8 +441,7 @@ export async function cmdLog(
   date?: string,
   notes?: string,
 ): Promise<CmdResult> {
-  const hours = parseHours(hoursInput);
-  if (hours === null || hours <= 0) fail(`bad hours "${hoursInput}" (use e.g. 1.5, 1:30, 90m)`);
+  const hours = parsePositiveHours(hoursInput);
   const target = await resolveProjectAndTask(deps, projectQuery, taskQuery);
   const timestampTimers = await ensureTimerMode(deps);
   const entry = await deps.getApi().createTimeEntry(
@@ -482,57 +510,57 @@ function reorderBlocker(entry: TimeEntry): string | null {
  * order, then deleting the old entries. New entries are created first so a
  * failure never leaves fewer entries than before.
  */
-async function reorderEntry(
-  deps: Deps,
+function planReorder(
+  current: TimeEntry[],
+  spentDate: string,
   entryId: number,
   anchorId: number,
   position: "before" | "after",
-): Promise<CmdResult> {
-  if (entryId === anchorId) fail(`cannot place entry ${entryId} relative to itself`);
-  const target = await deps.getApi().timeEntry(entryId);
-  const me = await ensureMe(deps);
-  const entries = await deps.getApi().timeEntries({ user_id: me.id, from: target.spent_date, to: target.spent_date });
-  const current = [...entries].sort((a, b) => a.id - b.id);
+): { desired: TimeEntry[]; firstDiff: number } {
   const targetEntry = current.find((e) => e.id === entryId);
-  if (!targetEntry) fail(`entry ${entryId} is not on ${target.spent_date}`);
+  if (!targetEntry) fail(`entry ${entryId} is not on ${spentDate}`);
   const anchorEntry = current.find((e) => e.id === anchorId);
-  if (!anchorEntry) fail(`entry ${anchorId} is not on ${target.spent_date}`);
+  if (!anchorEntry) fail(`entry ${anchorId} is not on ${spentDate}`);
   const others = current.filter((e) => e.id !== entryId);
   const anchorIndex = others.findIndex((e) => e.id === anchorEntry.id);
   const insertAt = anchorIndex + (position === "after" ? 1 : 0);
   const desired = [...others.slice(0, insertAt), targetEntry, ...others.slice(insertAt)];
   const firstDiff = desired.findIndex((e, i) => e.id !== current[i]?.id);
-  if (firstDiff === -1) {
-    return {
-      text: `already in order: ${entryLabel(target)} (id ${target.id})`,
-      json: { reordered: false, date: target.spent_date, entries: current, mapping: [] },
-    };
-  }
-  const timestampTimers = await ensureTimerMode(deps);
-  if (timestampTimers) fail("reorder requires duration timers");
-  const suffixOld = current.slice(firstDiff);
-  const suffixDesired = desired.slice(firstDiff);
-  for (const entry of suffixDesired) {
+  return { desired, firstDiff };
+}
+
+function checkReorderBlockers(entries: TimeEntry[]): void {
+  for (const entry of entries) {
     const blocker = reorderBlocker(entry);
     if (blocker !== null) fail(`cannot reorder: entry ${entry.id} is ${blocker}`);
   }
-  const api = deps.getApi();
-  const created: { old: TimeEntry; entry: TimeEntry }[] = [];
+}
+
+function reorderCreateBody(old: TimeEntry): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    project_id: old.project.id,
+    task_id: old.task.id,
+    spent_date: old.spent_date,
+    hours: old.hours,
+  };
+  if (old.notes) body.notes = old.notes;
+  if (old.external_reference) body.external_reference = old.external_reference;
+  return body;
+}
+
+async function createReorderReplacements(
+  api: HarvestClient,
+  entries: TimeEntry[],
+): Promise<Array<{ old: TimeEntry; entry: TimeEntry }>> {
+  const created: Array<{ old: TimeEntry; entry: TimeEntry }> = [];
   let creatingId = 0;
   try {
-    for (const old of suffixDesired) {
+    for (const old of entries) {
       creatingId = old.id;
-      const body: Record<string, unknown> = {
-        project_id: old.project.id,
-        task_id: old.task.id,
-        spent_date: old.spent_date,
-        hours: old.hours,
-      };
-      if (old.notes) body.notes = old.notes;
-      if (old.external_reference) body.external_reference = old.external_reference;
-      const entry = await api.createTimeEntry(body);
+      const entry = await api.createTimeEntry(reorderCreateBody(old));
       created.push({ old, entry });
     }
+    return created;
   } catch (error) {
     const leftovers: number[] = [];
     for (const { entry } of created) {
@@ -546,8 +574,15 @@ async function reorderEntry(
     const extra = leftovers.length > 0 ? `; rollback could not delete new id(s) ${leftovers.join(", ")}` : "";
     fail(`reorder failed creating replacement for entry ${creatingId}: ${message}; originals untouched${extra}`);
   }
+}
+
+async function deleteReorderOriginals(
+  api: HarvestClient,
+  originals: TimeEntry[],
+  created: Array<{ old: TimeEntry; entry: TimeEntry }>,
+): Promise<void> {
   const failedDeletes: number[] = [];
-  for (const old of suffixOld) {
+  for (const old of originals) {
     try {
       await api.deleteEntry(old.id);
     } catch {
@@ -558,6 +593,14 @@ async function reorderEntry(
     const newIds = created.map(({ entry }) => entry.id).join(", ");
     fail(`reorder created new id(s) ${newIds}, but could not delete old id(s) ${failedDeletes.join(", ")}`);
   }
+}
+
+function reorderResult(
+  target: TimeEntry,
+  current: TimeEntry[],
+  created: Array<{ old: TimeEntry; entry: TimeEntry }>,
+  firstDiff: number,
+): CmdResult {
   const finalEntries = [...current.slice(0, firstDiff), ...created.map(({ entry }) => entry)];
   const mapping = created.map(({ old, entry }) => ({ oldId: old.id, newId: entry.id }));
   const lines = [
@@ -570,43 +613,58 @@ async function reorderEntry(
   };
 }
 
-export async function cmdEdit(
+async function reorderEntry(
   deps: Deps,
-  entryId: string,
-  opts: {
-    hours?: string;
-    notes?: string;
-    date?: string;
-    project?: string;
-    task?: string;
-    before?: string;
-    after?: string;
-  },
+  entryId: number,
+  anchorId: number,
+  position: "before" | "after",
 ): Promise<CmdResult> {
-  const id = Number(entryId);
-  if (!Number.isInteger(id) || id <= 0) fail(`bad entry id "${entryId}"`);
-  if (opts.before !== undefined || opts.after !== undefined) {
-    if (opts.before !== undefined && opts.after !== undefined) fail("pick one: --before or --after");
-    if (
-      opts.hours !== undefined ||
-      opts.notes !== undefined ||
-      opts.date !== undefined ||
-      opts.project !== undefined ||
-      opts.task !== undefined
-    ) {
-      fail("ordering cannot be combined with other edits");
-    }
-    const anchorInput = opts.before ?? opts.after ?? "";
-    const anchorId = Number(anchorInput);
-    if (!Number.isInteger(anchorId) || anchorId <= 0) fail(`bad entry id "${anchorInput}"`);
-    return reorderEntry(deps, id, anchorId, opts.before !== undefined ? "before" : "after");
+  if (entryId === anchorId) fail(`cannot place entry ${entryId} relative to itself`);
+  const target = await deps.getApi().timeEntry(entryId);
+  const me = await ensureMe(deps);
+  const entries = await deps.getApi().timeEntries({ user_id: me.id, from: target.spent_date, to: target.spent_date });
+  const current = [...entries].sort((a, b) => a.id - b.id);
+  const { desired, firstDiff } = planReorder(current, target.spent_date, entryId, anchorId, position);
+  if (firstDiff === -1) {
+    return {
+      text: `already in order: ${entryLabel(target)} (id ${target.id})`,
+      json: { reordered: false, date: target.spent_date, entries: current, mapping: [] },
+    };
   }
+  const timestampTimers = await ensureTimerMode(deps);
+  if (timestampTimers) fail("reorder requires duration timers");
+  const suffixOld = current.slice(firstDiff);
+  const suffixDesired = desired.slice(firstDiff);
+  checkReorderBlockers(suffixDesired);
+  const api = deps.getApi();
+  const created = await createReorderReplacements(api, suffixDesired);
+  await deleteReorderOriginals(api, suffixOld, created);
+  return reorderResult(target, current, created, firstDiff);
+}
+
+export interface EditOpts {
+  hours?: string;
+  notes?: string;
+  date?: string;
+  project?: string;
+  task?: string;
+  before?: string;
+  after?: string;
+}
+
+function reorderRequest(opts: EditOpts): { anchorId: number; position: "before" | "after" } | undefined {
+  if (opts.before === undefined && opts.after === undefined) return undefined;
+  if (opts.before !== undefined && opts.after !== undefined) fail("pick one: --before or --after");
+  const otherEdits = [opts.hours, opts.notes, opts.date, opts.project, opts.task];
+  if (otherEdits.some((value) => value !== undefined)) fail("ordering cannot be combined with other edits");
+  const anchorInput = opts.before ?? opts.after ?? "";
+  const anchorId = parseEntryId(anchorInput);
+  return { anchorId, position: opts.before !== undefined ? "before" : "after" };
+}
+
+async function buildEditBody(deps: Deps, id: number, opts: EditOpts): Promise<Record<string, unknown>> {
   const body: Record<string, unknown> = {};
-  if (opts.hours !== undefined) {
-    const h = parseHours(opts.hours);
-    if (h === null || h <= 0) fail(`bad hours "${opts.hours}" (use e.g. 1.5, 1:30, 90m)`);
-    body.hours = h;
-  }
+  if (opts.hours !== undefined) body.hours = parsePositiveHours(opts.hours);
   if (opts.notes !== undefined) body.notes = opts.notes;
   if (opts.date !== undefined) body.spent_date = opts.date;
   if (opts.project !== undefined || opts.task !== undefined) {
@@ -615,8 +673,17 @@ export async function cmdEdit(
     if (opts.project !== undefined) body.project_id = target.projectId;
     body.task_id = target.taskId;
   }
-  if (Object.keys(body).length === 0)
+  if (Object.keys(body).length === 0) {
     fail("nothing to edit (use --hours, --note, --date, --project, --task, --before, or --after)");
+  }
+  return body;
+}
+
+export async function cmdEdit(deps: Deps, entryId: string, opts: EditOpts): Promise<CmdResult> {
+  const id = parseEntryId(entryId);
+  const reorder = reorderRequest(opts);
+  if (reorder) return reorderEntry(deps, id, reorder.anchorId, reorder.position);
+  const body = await buildEditBody(deps, id, opts);
   const entry = await deps.getApi().request<TimeEntry>("PATCH", `/time_entries/${id}`, body);
   const verb = body.project_id !== undefined || body.task_id !== undefined ? "moved" : "edited";
   const lines = withNotes(
@@ -636,8 +703,7 @@ export async function cmdDelete(
   entryId: string,
   opts: { force?: boolean; confirm?: () => Promise<boolean> } = {},
 ): Promise<CmdResult> {
-  const id = Number(entryId);
-  if (!Number.isInteger(id) || id <= 0) fail(`bad entry id "${entryId}"`);
+  const id = parseEntryId(entryId);
   const entry = await deps.getApi().timeEntry(id);
   const summary = `deleted ${entryLabel(entry)} (${entry.spent_date}, ${formatHours(entry.hours)}, id ${entry.id})`;
   if (!opts.force) {
@@ -682,7 +748,7 @@ async function dayView(
   const entries = await deps.getApi().timeEntries({ user_id: me.id, from, to });
   const currency = await ensureCurrency(deps);
   const sum = sumMoney(entries, deps.cfg);
-  const header = `${label}: ${formatHours(sum.hours)} (${entries.length} ${entries.length === 1 ? "entry" : "entries"})${moneySuffix(sum, currency, deps.cfg, conceal)}`;
+  const header = `${label}: ${formatHours(sum.hours)} (${countPhrase(entries.length)})${moneySuffix(sum, currency, deps.cfg, conceal)}`;
   if (opts.groupBy) {
     const grouped = groupedLines(entries, opts.groupBy, deps.cfg, currency, conceal);
     return {
@@ -690,10 +756,7 @@ async function dayView(
       json: { entries, total: totalHours(entries), totalAmount: sum.amount, groups: grouped.groups },
     };
   }
-  const lines = [header];
-  for (const e of [...entries].sort((a, b) => a.id - b.id)) {
-    lines.push(...entryLines(e, deps, currency, conceal));
-  }
+  const lines = [header, ...sortedEntryLines(entries, deps, currency, conceal)];
   return { text: lines.join("\n"), json: { entries, total: totalHours(entries), totalAmount: sum.amount } };
 }
 
@@ -856,6 +919,26 @@ function groupEntries(entries: TimeEntry[], dim: GroupDim, cfg: HarvestConfig): 
   return [...map.entries()].sort((a, b) => b[1].hours - a[1].hours).map(([key, sum]) => ({ key, sum }));
 }
 
+function jsonGroups(
+  groups: Array<{ key: string; sum: MoneySum }>,
+): Array<{ key: string; hours: number; amount: number; ratedHours: number }> {
+  return groups.map((g) => ({
+    key: g.key,
+    hours: g.sum.hours,
+    amount: g.sum.amount,
+    ratedHours: g.sum.ratedHours,
+  }));
+}
+
+function groupDisplayLines(
+  groups: Array<{ key: string; sum: MoneySum }>,
+  currency: string | null,
+  cfg: HarvestConfig,
+  conceal: boolean,
+): string[] {
+  return groups.map((g) => `  ${formatHours(g.sum.hours)}  ${g.key}${moneySuffix(g.sum, currency, cfg, conceal)}`);
+}
+
 function groupedLines(
   entries: TimeEntry[],
   dim: GroupDim,
@@ -864,18 +947,7 @@ function groupedLines(
   conceal: boolean,
 ): { lines: string[]; groups: { key: string; hours: number; amount: number; ratedHours: number }[] } {
   const grouped = groupEntries(entries, dim, cfg);
-  const lines = grouped.map(
-    (g) => `  ${formatHours(g.sum.hours)}  ${g.key}${moneySuffix(g.sum, currency, cfg, conceal)}`,
-  );
-  return {
-    lines,
-    groups: grouped.map((g) => ({
-      key: g.key,
-      hours: g.sum.hours,
-      amount: g.sum.amount,
-      ratedHours: g.sum.ratedHours,
-    })),
-  };
+  return { lines: groupDisplayLines(grouped, currency, cfg, conceal), groups: jsonGroups(grouped) };
 }
 
 export async function cmdMonth(
@@ -892,36 +964,29 @@ export async function cmdMonth(
   // Exact tracked hours (raw `hours`, the rounding-agnostic ground truth).
   // Rate: config wins, entry rate fallback; the billable flag is
   // ignored — in practice the user's work is billable regardless of project flags.
-  const byProject = new Map<string, MoneySum>();
-  for (const e of entries) {
-    const g = byProject.get(e.project.name) ?? { hours: 0, ratedHours: 0, amount: 0 };
-    g.hours += e.hours;
-    const rate = entryRate(deps.cfg, e);
-    if (rate !== null) {
-      g.amount += e.hours * rate;
-      g.ratedHours += e.hours;
-    }
-    byProject.set(e.project.name, g);
-  }
-  const groups = [...byProject.entries()].sort((a, b) => b[1].hours - a[1].hours);
-  const totalHours = groups.reduce((s, [, g]) => s + g.hours, 0);
-  const totalAmount = groups.reduce((s, [, g]) => s + g.amount, 0);
-  const ratedHours = groups.reduce((s, [, g]) => s + g.ratedHours, 0);
-
+  const dim = opts.groupBy;
+  const groups = groupEntries(entries, dim ?? "project", deps.cfg);
+  const totals = groups.reduce(
+    (sum, g) => ({
+      hours: sum.hours + g.sum.hours,
+      amount: sum.amount + g.sum.amount,
+      ratedHours: sum.ratedHours + g.sum.ratedHours,
+    }),
+    { hours: 0, amount: 0, ratedHours: 0 },
+  );
   const money = (amount: number): string => (currency ? formatMoney(amount, currency) : amount.toFixed(2));
   const rateNote = deps.cfg.hourlyRate !== undefined ? ` (rate ${deps.cfg.hourlyRate})` : "";
-  const headerMoney = !conceal && ratedHours > 0 ? ` — ${money(totalAmount)}${rateNote}` : "";
-  const lines = [`${label}: ${formatHours(totalHours)} total${headerMoney}`];
-  const dim = opts.groupBy;
+  const headerMoney = !conceal && totals.ratedHours > 0 ? ` — ${money(totals.amount)}${rateNote}` : "";
+  const lines = [`${label}: ${formatHours(totals.hours)} total${headerMoney}`];
   if (dim) {
-    lines.push(...groupedLines(entries, dim, deps.cfg, currency, conceal).lines);
+    lines.push(...groupDisplayLines(groups, currency, deps.cfg, conceal));
   } else {
-    for (const [name, g] of groups) {
-      const amount = !conceal && g.ratedHours > 0 && currency ? ` — ${money(g.amount)}` : "";
-      lines.push(`  ${formatHours(g.hours)}  ${name}${amount}`);
+    for (const g of groups) {
+      const amount = !conceal && g.sum.ratedHours > 0 && currency ? ` — ${money(g.sum.amount)}` : "";
+      lines.push(`  ${formatHours(g.sum.hours)}  ${g.key}${amount}`);
     }
   }
-  const unrated = totalHours - ratedHours;
+  const unrated = totals.hours - totals.ratedHours;
   if (unrated > 0.0001) {
     lines.push(`  ${formatHours(unrated)} without a rate — set "hourlyRate" in ~/.config/harvest/config.json`);
   }
@@ -932,21 +997,9 @@ export async function cmdMonth(
       from,
       to,
       entries,
-      groups: dim
-        ? groupEntries(entries, dim, deps.cfg).map((g) => ({
-            key: g.key,
-            hours: g.sum.hours,
-            amount: g.sum.amount,
-            ratedHours: g.sum.ratedHours,
-          }))
-        : groups.map(([name, g]) => ({
-            key: name,
-            hours: g.hours,
-            amount: g.amount,
-            ratedHours: g.ratedHours,
-          })),
-      totalHours,
-      totalAmount,
+      groups: jsonGroups(groups),
+      totalHours: totals.hours,
+      totalAmount: totals.amount,
     },
   };
 }
@@ -980,8 +1033,8 @@ export async function cmdWeek(deps: Deps, opts: { conceal?: boolean; groupBy?: G
     lines.push(
       `${day}: ${formatHours(totalHours(list))}${moneySuffix(sumMoney(list, deps.cfg), currency, deps.cfg, conceal)}`,
     );
-    for (const e of [...list].sort((a, b) => a.id - b.id)) {
-      lines.push(...entryLines(e, deps, currency, conceal));
+    for (const e of sortedEntryLines(list, deps, currency, conceal)) {
+      lines.push(e);
     }
   }
   lines.push(
@@ -1085,7 +1138,7 @@ export async function cmdBackup(deps: Deps, opts: { out?: string } = {}): Promis
     projectAssignments,
     timeEntries,
   };
-  const path = opts.out ?? backupPath(deps.now);
+  const path = opts.out ?? backupPath(deps.now, BACKUP_DIR);
   deps.writeBackup(path, `${JSON.stringify(snapshot, null, 2)}\n`);
   const entryLabel = timeEntries.length === 1 ? "entry" : "entries";
   const projectLabel = projectAssignments.length === 1 ? "project" : "projects";

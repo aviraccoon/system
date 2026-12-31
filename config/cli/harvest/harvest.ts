@@ -16,6 +16,7 @@ import {
   runCli,
   helpText as sharedHelpText,
   parseCli as sharedParseCli,
+  stringValue,
   UsageError,
 } from "../../shared/cli";
 import { createClient, HarvestApiError } from "./api";
@@ -42,7 +43,18 @@ import {
   cmdWhoami,
   type Deps,
 } from "./commands";
-import { DEFAULT_USER_AGENT, loadCache, loadConfig, resolveAuth, saveBackup, saveCache, saveConfig } from "./config";
+import {
+  CACHE_DIR,
+  CONFIG_DIR,
+  DEFAULT_USER_AGENT,
+  loadCache,
+  loadConfig,
+  realAuthDeps,
+  resolveAuth,
+  saveBackup,
+  saveCache,
+  saveConfig,
+} from "./config";
 
 const FLAGS: FlagSpec[] = [
   {
@@ -299,7 +311,10 @@ const COMMANDS: CommandSpec<Deps, CmdResult, Cli>[] = [
       min: 1,
       max: 1,
       run: async (deps, p, cli) =>
-        cmdDelete(deps, p[0] ?? "", { force: cli.force, confirm: cli.force ? undefined : confirmDelete }),
+        cmdDelete(deps, p[0] ?? "", {
+          force: cli.force,
+          confirm: deleteConfirm(cli.force === true, Boolean(process.stdin.isTTY), realDeletePrompt),
+        }),
     },
   },
   {
@@ -363,7 +378,7 @@ error message for other options.`,
   default: "status",
 };
 
-interface Cli {
+export interface Cli {
   note?: string;
   date?: string;
   from?: string;
@@ -383,10 +398,6 @@ interface Cli {
   json: boolean;
   help: boolean;
   positionals: string[];
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
 }
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -475,22 +486,41 @@ export function handlerFor(name: string): Handler<Deps, CmdResult, Cli> | undefi
 
 /** Runtime deps for one invocation. Auth stays lazy: alias list/remove work offline. */
 function makeDeps(): Deps {
-  const cfg = loadConfig();
-  const cache = loadCache();
+  const cfg = loadConfig(CONFIG_DIR);
+  const cache = loadCache(CACHE_DIR);
   const now = new Date();
   let api: ReturnType<typeof createClient> | null = null;
   return {
     getApi: () => {
-      if (!api) api = createClient(resolveAuth(process.env, cfg), cfg.userAgent ?? DEFAULT_USER_AGENT);
+      if (!api)
+        api = createClient(resolveAuth(process.env, cfg, realAuthDeps()), cfg.userAgent ?? DEFAULT_USER_AGENT, fetch);
       return api;
     },
     cfg,
     cache,
-    saveCache: (next) => saveCache(next),
-    saveConfig: (next) => saveConfig(next),
+    saveCache: (next) => saveCache(next, CACHE_DIR),
+    saveConfig: (next) => saveConfig(next, CONFIG_DIR),
     writeBackup: (path, content) => saveBackup(path, content),
     now,
   };
+}
+
+export function printResult(result: CmdResult, cli: Cli, log: (line: string) => void = console.log): void {
+  if (cli.json) {
+    log(JSON.stringify(cli.conceal ? concealMoney(result.json) : result.json, null, 2));
+    return;
+  }
+  log(result.text);
+}
+
+export function mapError(error: unknown): { code: number; lines: string[] } | undefined {
+  if (!(error instanceof HarvestApiError)) return undefined;
+  const lines = [`harvest api error ${error.status}: ${error.message}`];
+  if (error.status === 401) {
+    lines.push("(token invalid or expired — create a new one at https://id.getharvest.com/developers)");
+  }
+  if (error.status === 403) lines.push("(your Harvest role does not allow this action)");
+  return { code: 1, lines };
 }
 
 async function run(argv: string[]): Promise<number> {
@@ -499,23 +529,8 @@ async function run(argv: string[]): Promise<number> {
     argv,
     adapt: toCli,
     context: () => makeDeps(),
-    print: (result, cli) => {
-      if (cli.json) {
-        const json = cli.conceal ? concealMoney(result.json) : result.json;
-        console.log(JSON.stringify(json, null, 2));
-      } else {
-        console.log(result.text);
-      }
-    },
-    mapError: (error) => {
-      if (!(error instanceof HarvestApiError)) return undefined;
-      const lines = [`harvest api error ${error.status}: ${error.message}`];
-      if (error.status === 401) {
-        lines.push("(token invalid or expired — create a new one at https://id.getharvest.com/developers)");
-      }
-      if (error.status === 403) lines.push("(your Harvest role does not allow this action)");
-      return { code: 1, lines };
-    },
+    print: printResult,
+    mapError,
   });
 }
 
@@ -524,15 +539,27 @@ async function run(argv: string[]): Promise<number> {
  * throws on non-TTY so agents get pointed at --force instead of a silent
  * "cancelled".
  */
-function confirmDelete(): Promise<boolean> {
-  if (!process.stdin.isTTY) {
+export function confirmDelete(deps: { interactive: boolean; prompt: () => Promise<string> }): Promise<boolean> {
+  if (!deps.interactive) {
     return Promise.reject(new Error("refusing to delete without --force (non-interactive shell)"));
   }
+  return deps.prompt().then((answer) => /^y(es)?$/i.test(answer.trim()));
+}
+
+export function deleteConfirm(
+  force: boolean,
+  interactive: boolean,
+  prompt: () => Promise<string>,
+): (() => Promise<boolean>) | undefined {
+  return force ? undefined : () => confirmDelete({ interactive, prompt });
+}
+
+function realDeletePrompt(): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stderr });
   return new Promise((resolve) => {
     rl.question("delete this entry? [y/N] ", (answer) => {
       rl.close();
-      resolve(/^y(es)?$/i.test(answer.trim()));
+      resolve(answer);
     });
   });
 }

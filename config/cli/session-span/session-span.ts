@@ -10,6 +10,8 @@ import {
   type FlagSpec,
   helpText as sharedHelpText,
   parseCli as sharedParseCli,
+  stringList,
+  stringValue,
   UsageError,
 } from "../../shared/cli";
 import { localDay, renderJson, renderText, shiftDay, zonedEpoch } from "./format";
@@ -74,14 +76,6 @@ as work/idle/unknown, and active time.`,
   flags: FLAGS,
 };
 
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
-}
-
-function stringList(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
-}
-
 export interface Cli {
   project?: string;
   files: string[];
@@ -111,6 +105,20 @@ export interface RunResult {
   jsonMode: boolean;
 }
 
+function parseDayFlag(date: string | undefined): string | undefined {
+  if (date === undefined) return undefined;
+  if (date === "today" || (DAY.test(date) && validDay(date))) return date;
+  throw new Error(`--date must be today or yyyy-mm-dd, got "${date}"`);
+}
+
+function validateClockValue(flag: string, value: string): void {
+  const clockPart = CLOCK.test(value) ? value : DATETIME.test(value) ? (value.split("T")[1] ?? "") : null;
+  const dayPart = clockPart === null ? null : (value.split("T")[0] ?? "");
+  if (clockPart === null || !validClock(clockPart) || (dayPart !== null && dayPart !== value && !validDay(dayPart))) {
+    throw new Error(`${flag} must be HH:MM[:SS] or YYYY-MM-DDTHH:MM[:SS], got "${value}"`);
+  }
+}
+
 /** Strict parse; throws on unknown flags or bad values. Exported for tests. */
 export function parseCli(argv: string[]): Cli {
   const parsed = sharedParseCli(SPEC, argv);
@@ -118,10 +126,7 @@ export function parseCli(argv: string[]): Cli {
     throw new UsageError(`unexpected argument "${parsed.positionals[0]}"`);
   }
   const { values } = parsed;
-  const date = stringValue(values.date);
-  if (date !== undefined && date !== "today" && !(DAY.test(date) && validDay(date))) {
-    throw new Error(`--date must be today or yyyy-mm-dd, got "${date}"`);
-  }
+  const date = parseDayFlag(stringValue(values.date));
   const rawIdle = stringValue(values.idle);
   const rawReport = stringValue(values.report);
   const idle = rawIdle === undefined ? 15 : positiveNumber("--idle", rawIdle);
@@ -132,12 +137,7 @@ export function parseCli(argv: string[]): Cli {
     ["--since", since],
     ["--until", until],
   ] as const) {
-    if (value === undefined) continue;
-    const clockPart = CLOCK.test(value) ? value : DATETIME.test(value) ? (value.split("T")[1] ?? "") : null;
-    const dayPart = clockPart === null ? null : (value.split("T")[0] ?? "");
-    if (clockPart === null || !validClock(clockPart) || (dayPart !== null && dayPart !== value && !validDay(dayPart))) {
-      throw new Error(`${flag} must be HH:MM[:SS] or YYYY-MM-DDTHH:MM[:SS], got "${value}"`);
-    }
+    if (value !== undefined) validateClockValue(flag, value);
   }
   return {
     project: stringValue(values.project),
@@ -203,7 +203,7 @@ export function discoverFiles(deps: Deps, cli: Cli, day: string): string[] {
 }
 
 /** The day being reported: an explicit `--date` (`today` included), or the local day now. */
-export function resolveDay(deps: Deps, cli: Cli): { day: string; explicit: boolean } {
+function resolveDay(deps: Deps, cli: Cli): { day: string; explicit: boolean } {
   const today = localDay(deps.now.getTime(), deps.timeZone);
   if (cli.date === undefined) return { day: today, explicit: false };
   return { day: cli.date === "today" ? today : cli.date, explicit: true };
@@ -231,7 +231,7 @@ export interface Analysis {
   matchedBeforeWindow: boolean;
 }
 
-export function analyze(deps: Deps, cli: Cli): Analysis {
+function analyze(deps: Deps, cli: Cli): Analysis {
   const { day, explicit } = resolveDay(deps, cli);
   const { since, until } = resolveWindow(deps, cli, day);
   const files = discoverFiles(deps, cli, day).map((path) => parseSessionFile(path, deps.readFile(path)));
@@ -258,6 +258,33 @@ export function analyze(deps: Deps, cli: Cli): Analysis {
   return { reports, matchedBeforeWindow };
 }
 
+function emptyReportText(deps: Deps, cli: Cli, matchedBeforeWindow: boolean): string {
+  const { day, explicit } = resolveDay(deps, cli);
+  if ((cli.since !== undefined || cli.until !== undefined) && matchedBeforeWindow) {
+    return "no rows inside the --since/--until window";
+  }
+  if (cli.files.length > 0 && !explicit) return "no sessions in the given files";
+  return `no sessions on ${day}`;
+}
+
+function runAnalysis(deps: Deps, cli: Cli, jsonMode: boolean): RunResult {
+  const { reports, matchedBeforeWindow } = analyze(deps, cli);
+  if (reports.length === 0) {
+    return {
+      text: emptyReportText(deps, cli, matchedBeforeWindow),
+      json: renderJson([], { timeZone: deps.timeZone, reportMinutes: cli.report }),
+      code: 1,
+      jsonMode,
+    };
+  }
+  return {
+    text: renderText(reports, { timeZone: deps.timeZone, reportMinutes: cli.report }),
+    json: renderJson(reports, { timeZone: deps.timeZone, reportMinutes: cli.report }),
+    code: 0,
+    jsonMode,
+  };
+}
+
 export function run(argv: string[], deps: Deps): RunResult {
   // Read before parsing so every outcome — including a flag error — can honor it.
   const jsonMode = argv.includes("--json");
@@ -273,30 +300,7 @@ export function run(argv: string[], deps: Deps): RunResult {
     return { text: help, json: { help }, code: 0, jsonMode: false };
   }
   try {
-    const { reports, matchedBeforeWindow } = analyze(deps, cli);
-    if (reports.length === 0) {
-      const { day, explicit } = resolveDay(deps, cli);
-      let text: string;
-      if ((cli.since !== undefined || cli.until !== undefined) && matchedBeforeWindow) {
-        text = "no rows inside the --since/--until window";
-      } else if (cli.files.length > 0 && !explicit) {
-        text = "no sessions in the given files";
-      } else {
-        text = `no sessions on ${day}`;
-      }
-      return {
-        text,
-        json: renderJson([], { timeZone: deps.timeZone, reportMinutes: cli.report }),
-        code: 1,
-        jsonMode,
-      };
-    }
-    return {
-      text: renderText(reports, { timeZone: deps.timeZone, reportMinutes: cli.report }),
-      json: renderJson(reports, { timeZone: deps.timeZone, reportMinutes: cli.report }),
-      code: 0,
-      jsonMode,
-    };
+    return runAnalysis(deps, cli, jsonMode);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { text: `error: ${message}`, json: { error: message }, code: 1, jsonMode };

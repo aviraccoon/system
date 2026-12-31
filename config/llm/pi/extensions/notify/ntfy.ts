@@ -9,6 +9,7 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
+import { type NtfyFetcher, type NtfyResponse, ntfyUrl, sendNtfy } from "../shared/ntfy";
 import { expandTilde } from "../shared/paths";
 
 export interface PushOptions {
@@ -19,20 +20,11 @@ export interface PushOptions {
   timeoutMs?: number;
 }
 
-export interface PushResult {
-  sent: boolean;
-  reason?: string;
-}
+export type PushResult = NtfyResponse;
 
 /** The one collaborator worth injecting: a fetcher that fails with the URL in
- * its message is how the leak guard below gets a pin that can fail. */
-export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
-
-export function ntfyUrl(raw?: string): string | undefined {
-  const value = raw?.trim();
-  if (!value) return undefined;
-  return /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://ntfy.sh/${value}`;
-}
+ * its message is how the leak guard in `shared/ntfy.ts` gets a pin that can fail. */
+export type Fetcher = NtfyFetcher;
 
 /** The configured value first, then the machine-local file that holds a topic. */
 export function resolveNtfyUrl(configured: string | undefined, file: string): string | undefined {
@@ -47,23 +39,16 @@ export function resolveNtfyUrl(configured: string | undefined, file: string): st
   }
 }
 
-export async function push(url: string, options: PushOptions, fetcher: Fetcher = fetch): Promise<PushResult> {
-  try {
-    const response = await fetcher(url, {
-      method: "POST",
-      headers: {
-        Title: options.title,
-        Priority: options.priority ?? "default",
-        Tags: options.tags ?? "robot",
-      },
+export async function push(url: string, options: PushOptions, fetcher: Fetcher): Promise<PushResult> {
+  return sendNtfy(
+    url,
+    {
+      title: options.title,
       body: options.body,
-      signal: AbortSignal.timeout(options.timeoutMs ?? 5_000),
-    });
-    if (!response.ok) return { sent: false, reason: `ntfy replied ${response.status}` };
-    return { sent: true };
-  } catch (error) {
-    // Anyone holding the topic can read it, so keep it out of the message.
-    const detail = (error instanceof Error ? error.message : String(error)).replaceAll(url, "<ntfy>");
-    return { sent: false, reason: detail };
-  }
+      priority: options.priority,
+      tags: options.tags ?? "robot",
+      timeoutMs: options.timeoutMs ?? 5_000,
+    },
+    fetcher,
+  );
 }

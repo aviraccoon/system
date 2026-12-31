@@ -30,7 +30,7 @@ export function clock(epochMs: number, timeZone?: string): string {
   }).format(new Date(epochMs));
 }
 
-export function utcClock(epochMs: number): string {
+function utcClock(epochMs: number): string {
   return `${clock(epochMs, "UTC")}Z`;
 }
 

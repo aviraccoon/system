@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type { QueryParams } from "./api";
 import { cmdBackup } from "./commands";
@@ -62,9 +61,9 @@ describe("cmdBackup", () => {
     const { deps, backups } = makeDeps(api);
     deps.now = new Date(Date.UTC(2026, 8, 15, 10, 0, 0, 0));
     const r = await cmdBackup(deps);
-    expect(backups[0]?.path).toBe(
-      join(homedir(), ".local", "share", "harvest", "backups", "harvest-2026-09-15-100000-000Z.json"),
-    );
+    expect(
+      backups[0]?.path.endsWith(join(".local", "share", "harvest", "backups", "harvest-2026-09-15-100000-000Z.json")),
+    ).toBe(true);
     expect(r.text).toContain("(0 time entries, 0 projects)");
   });
 

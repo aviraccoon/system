@@ -509,6 +509,10 @@ describe("parseCli", () => {
     expect(() => parseCli(["--since", "2026-02-30T09:00"])).toThrow(/--since/);
   });
 
+  test("validates --date before other flags", () => {
+    expect(() => parseCli(["--date", "bad", "--since", "bad"])).toThrow(/--date/);
+  });
+
   test("rejects bad values", () => {
     expect(() => parseCli(["--date", "01-01-2026"])).toThrow(/--date/);
     expect(() => parseCli(["--idle", "soon"])).toThrow(/--idle/);

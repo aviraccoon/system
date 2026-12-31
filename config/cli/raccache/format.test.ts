@@ -1,3 +1,4 @@
+import "./test-env";
 import { describe, expect, test } from "bun:test";
 import {
   computeRates,
@@ -85,7 +86,9 @@ describe("parseCollector", () => {
   });
 
   test("tolerates junk", () => {
-    const parsed = parseCollector("garbage\n\nPAUSED 0\nSIZE broken {not json}");
+    const parsed = parseCollector(
+      "garbage\n\nPAUSED 0\nSIZE broken {not json}\n__proto__ x\nhasOwnProperty y\nconstructor z\n",
+    );
     expect(parsed.paused).toBe(false);
     expect(parsed.sizes[0]?.bytes).toBe(0);
   });

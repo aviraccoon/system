@@ -1,3 +1,4 @@
+import "./test-env";
 import { describe, expect, test } from "bun:test";
 import { buildFilters, escapeGlob, renderFilter, sliceRule } from "./filters";
 
@@ -126,9 +127,11 @@ describe("buildFilters", () => {
     }
   });
 
-  test("relative segments in user lines are refused", () => {
-    const { errors } = buildFilters({ ...base, userIgnore: ["dev/../Documents/**"] });
-    expect(errors[0]).toContain("relative path segment");
+  test("relative and empty segments in user lines are refused", () => {
+    const relative = buildFilters({ ...base, userIgnore: ["dev/../Documents/**"] });
+    expect(relative.errors[0]).toContain("relative path segment");
+    const empty = buildFilters({ ...base, userIgnore: ["dev//Documents/**"] });
+    expect(empty.errors[0]).toBe("'dev//Documents/**' has an empty path segment");
   });
 
   test("a nested dest namespaces on its whole path", () => {

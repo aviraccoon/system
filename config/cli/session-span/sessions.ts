@@ -6,7 +6,7 @@
 // timestamps — a lineage. Rows here carry only what the measurement needs: time, role,
 // recorded operation duration, and tool-call pairing.
 
-export const SESSION_VERSION = 3;
+const SESSION_VERSION = 3;
 
 export interface SessionRow {
   id: string;
@@ -69,51 +69,69 @@ interface RawRow {
   };
 }
 
+function parseRow(path: string, lineNumber: number, raw: RawRow): SessionRow {
+  const where = `${path}:${lineNumber}`;
+  if (typeof raw.id !== "string") throw new Error(`${where}: row without id`);
+  if (typeof raw.timestamp !== "string") throw new Error(`${where}: row without timestamp`);
+  const time = Date.parse(raw.timestamp);
+  if (Number.isNaN(time)) throw new Error(`${where}: unparseable timestamp "${raw.timestamp}"`);
+  const message = raw.message;
+  const role = typeof message?.role === "string" ? message.role : String(raw.type ?? "unknown");
+  return {
+    id: raw.id,
+    time,
+    role,
+    durationMs: typeof message?.durationMs === "number" ? message.durationMs : null,
+    toolCallIds: extractToolCallIds(message?.content),
+    toolCallId: typeof message?.toolCallId === "string" ? message.toolCallId : null,
+  };
+}
+
+function extractToolCallIds(content: unknown): string[] {
+  const ids: string[] = [];
+  if (!Array.isArray(content)) return ids;
+  for (const part of content as Part[]) {
+    if (part?.type === "toolCall" && typeof part.id === "string") ids.push(part.id);
+  }
+  return ids;
+}
+
+function parseLine(
+  path: string,
+  lineNumber: number,
+  line: string,
+): { session?: { version: number; cwd: string | null }; row?: SessionRow } {
+  const where = `${path}:${lineNumber}`;
+  let raw: RawRow;
+  try {
+    raw = JSON.parse(line) as RawRow;
+  } catch {
+    throw new Error(`${where}: not JSON`);
+  }
+  if (raw.type === "session") {
+    if (typeof raw.version !== "number") throw new Error(`${where}: session row without version`);
+    return { session: { version: raw.version, cwd: typeof raw.cwd === "string" ? raw.cwd : null } };
+  }
+  return { row: parseRow(path, lineNumber, raw) };
+}
+
 /** Parses one session file. Throws on malformed lines or an unknown session version. */
 export function parseSessionFile(path: string, content: string): SessionFile {
   const rows: SessionRow[] = [];
   let version: number | null = null;
   let cwd: string | null = null;
-
   const lines = content.split("\n");
   for (let i = 0; i < lines.length; i++) {
     const line = (lines[i] ?? "").trim();
     if (line === "") continue;
-    let raw: RawRow;
-    try {
-      raw = JSON.parse(line) as RawRow;
-    } catch {
-      throw new Error(`${path}:${i + 1}: not JSON`);
+    const parsed = parseLine(path, i + 1, line);
+    if (parsed.session) {
+      version = parsed.session.version;
+      cwd = parsed.session.cwd;
+    } else if (parsed.row) {
+      rows.push(parsed.row);
     }
-    if (raw.type === "session") {
-      if (typeof raw.version !== "number") throw new Error(`${path}:${i + 1}: session row without version`);
-      version = raw.version;
-      cwd = typeof raw.cwd === "string" ? raw.cwd : null;
-      continue;
-    }
-    if (typeof raw.id !== "string") throw new Error(`${path}:${i + 1}: row without id`);
-    if (typeof raw.timestamp !== "string") throw new Error(`${path}:${i + 1}: row without timestamp`);
-    const time = Date.parse(raw.timestamp);
-    if (Number.isNaN(time)) throw new Error(`${path}:${i + 1}: unparseable timestamp "${raw.timestamp}"`);
-
-    const message = raw.message;
-    const role = typeof message?.role === "string" ? message.role : String(raw.type ?? "unknown");
-    const toolCallIds: string[] = [];
-    if (Array.isArray(message?.content)) {
-      for (const part of message.content as Part[]) {
-        if (part?.type === "toolCall" && typeof part.id === "string") toolCallIds.push(part.id);
-      }
-    }
-    rows.push({
-      id: raw.id,
-      time,
-      role,
-      durationMs: typeof message?.durationMs === "number" ? message.durationMs : null,
-      toolCallIds,
-      toolCallId: typeof message?.toolCallId === "string" ? message.toolCallId : null,
-    });
   }
-
   if (version === null) throw new Error(`${path}: no session header`);
   if (version !== SESSION_VERSION) {
     throw new Error(`${path}: session version ${version}, expected ${SESSION_VERSION} — format changed?`);
@@ -126,34 +144,50 @@ export function parseSessionFile(path: string, content: string): SessionFile {
  * earlier one), dedupes the replayed rows, and sorts each lineage by time.
  * Unrelated sessions share no ids and stay separate.
  */
+interface LineageGroup {
+  files: string[];
+  cwd: string | null;
+  ids: Set<string>;
+  rows: Map<string, SessionRow>;
+}
+
+function groupsOverlap(group: LineageGroup, ids: Set<string>): boolean {
+  for (const id of group.ids) {
+    if (ids.has(id)) return true;
+  }
+  return false;
+}
+
+function mergeGroup(target: LineageGroup, group: LineageGroup): void {
+  for (const path of group.files) target.files.push(path);
+  for (const id of group.ids) target.ids.add(id);
+  for (const [id, row] of group.rows) if (!target.rows.has(id)) target.rows.set(id, row);
+  if (target.cwd === null) target.cwd = group.cwd;
+}
+
+function toLineage(group: LineageGroup): Lineage {
+  return {
+    files: [...group.files].sort(),
+    cwd: group.cwd,
+    rows: [...group.rows.values()].sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
+  };
+}
+
 export function groupLineages(files: SessionFile[]): Lineage[] {
-  const groups: Array<{ files: string[]; cwd: string | null; ids: Set<string>; rows: Map<string, SessionRow> }> = [];
+  const groups: LineageGroup[] = [];
 
   for (const file of files) {
     const fileIds = new Set(file.rows.map((row) => row.id));
-    const merged = {
-      files: [] as string[],
+    const merged: LineageGroup = {
+      files: [],
       cwd: file.cwd,
       ids: new Set<string>(),
       rows: new Map<string, SessionRow>(),
     };
-    const rest: typeof groups = [];
+    const rest: LineageGroup[] = [];
     for (const group of groups) {
-      let overlaps = false;
-      for (const id of group.ids) {
-        if (fileIds.has(id)) {
-          overlaps = true;
-          break;
-        }
-      }
-      if (!overlaps) {
-        rest.push(group);
-        continue;
-      }
-      for (const path of group.files) merged.files.push(path);
-      for (const id of group.ids) merged.ids.add(id);
-      for (const [id, row] of group.rows) if (!merged.rows.has(id)) merged.rows.set(id, row);
-      if (merged.cwd === null) merged.cwd = group.cwd;
+      if (groupsOverlap(group, fileIds)) mergeGroup(merged, group);
+      else rest.push(group);
     }
     merged.files.push(file.path);
     for (const id of fileIds) merged.ids.add(id);
@@ -164,11 +198,7 @@ export function groupLineages(files: SessionFile[]): Lineage[] {
   }
 
   return groups
-    .map((group) => ({
-      files: [...group.files].sort(),
-      cwd: group.cwd,
-      rows: [...group.rows.values()].sort((a, b) => a.time - b.time || a.id.localeCompare(b.id)),
-    }))
+    .map(toLineage)
     .filter((lineage) => lineage.rows.length > 0)
     .sort((a, b) => (a.rows[0]?.time ?? 0) - (b.rows[0]?.time ?? 0));
 }
@@ -193,6 +223,15 @@ const EVIDENCE_ROLES = new Set(["user", "assistant", "toolResult"]);
  * be earlier than `left`, behind the rows `EVIDENCE_ROLES` steps past, so the
  * walk looks back for it.
  */
+function evidenceSource(rows: SessionRow[], index: number, left: SessionRow): SessionRow {
+  for (let j = index; j >= 0; j--) {
+    const row = rows[j];
+    if (!row) break;
+    if (EVIDENCE_ROLES.has(row.role)) return row;
+  }
+  return left;
+}
+
 export function findGaps(rows: SessionRow[], idleMinutes = 15): Gap[] {
   const gaps: Gap[] = [];
 
@@ -201,17 +240,7 @@ export function findGaps(rows: SessionRow[], idleMinutes = 15): Gap[] {
     const right = rows[i + 1];
     if (!left || !right) continue;
     const gapMs = right.time - left.time;
-
-    let evidenceSource = left;
-    for (let j = i; j >= 0; j--) {
-      const row = rows[j];
-      if (!row) break;
-      if (EVIDENCE_ROLES.has(row.role)) {
-        evidenceSource = row;
-        break;
-      }
-    }
-    const evidence = workEvidence(evidenceSource, right, gapMs);
+    const evidence = workEvidence(evidenceSource(rows, i, left), right, gapMs);
     const minutes = gapMs / 60_000;
     const kind: GapKind = evidence ? "work" : gapMs >= idleMinutes * 60_000 ? "idle" : "unknown";
     gaps.push({ start: left.time, end: right.time, minutes, kind, evidence, from: left.role, to: right.role });

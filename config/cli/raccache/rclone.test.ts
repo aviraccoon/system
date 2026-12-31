@@ -1,3 +1,4 @@
+import "./test-env";
 import { describe, expect, test } from "bun:test";
 import { parseCounts, remoteConfigured, remoteName, syncArgs } from "./rclone";
 

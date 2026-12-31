@@ -37,6 +37,14 @@ export interface FlagSpec {
 
 export type Values = Record<string, string | boolean | string[] | undefined>;
 
+export function stringValue(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+export function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
 /** A positional count: how many arguments are required, and how many are allowed at most. */
 export interface Arity {
   min: number;

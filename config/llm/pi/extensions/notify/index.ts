@@ -124,7 +124,7 @@ export default function notify(pi: ExtensionAPI) {
     priority: "default" | "high",
   ): Promise<void> {
     try {
-      const result = await push(url, { title, body, priority, tags: priority === "high" ? "bell" : "robot" });
+      const result = await push(url, { title, body, priority, tags: priority === "high" ? "bell" : "robot" }, fetch);
       if (!result.sent && !warned) {
         warned = true;
         ctx.ui.notify(`notify: push failed: ${result.reason}`, "warning");
@@ -257,7 +257,7 @@ export default function notify(pi: ExtensionAPI) {
         ctx.ui.notify(`notify: ${frame}; sounds: ${sounds}; no push URL configured`, "info");
         return;
       }
-      const result = await push(url, { title: "pi notify test", body: `${project}, push` });
+      const result = await push(url, { title: "pi notify test", body: `${project}, push` }, fetch);
       ctx.ui.notify(
         result.sent
           ? `notify: ${frame}; sounds: ${sounds}; push sent`

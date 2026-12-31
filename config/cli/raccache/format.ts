@@ -47,14 +47,18 @@ export function fmtRate(bytesPerSec: number): string {
   return `${fmtBytes(bytesPerSec)}/s`;
 }
 
-export function fmtAgo(ms: number, now: number): string {
-  const seconds = Math.max(0, Math.round((now - ms) / 1000));
-  if (seconds < 60) return `${seconds}s`;
+function fmtDuration(seconds: number): string {
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   if (hours < 48) return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
   return `${Math.floor(hours / 24)}d`;
+}
+
+export function fmtAgo(ms: number, now: number): string {
+  const seconds = Math.max(0, Math.round((now - ms) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  return fmtDuration(seconds);
 }
 
 /**
@@ -95,11 +99,7 @@ export function parseRunProgress(text: string, plan: string[], now = Date.now())
 export function fmtIn(epochSeconds: number, now: number): string {
   const seconds = Math.round(epochSeconds - now / 1000);
   if (seconds <= 0) return "now";
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours}h${String(minutes % 60).padStart(2, "0")}m`;
-  return `${Math.floor(hours / 24)}d`;
+  return fmtDuration(seconds);
 }
 
 function parseEpoch(value: string): number | undefined {
@@ -114,6 +114,83 @@ function parseEpoch(value: string): number | undefined {
   return Number.isNaN(parsed) ? undefined : Math.floor(parsed / 1000);
 }
 
+function splitNameValue(rest: string): [name: string, value: string] {
+  const sp = rest.indexOf(" ");
+  return sp < 0 ? [rest, ""] : [rest.slice(0, sp), rest.slice(sp + 1)];
+}
+
+function parseSize(rest: string): TargetState {
+  const [path, json] = splitNameValue(rest);
+  let bytes = 0;
+  let objects = 0;
+  try {
+    const parsed = JSON.parse(json || "{}") as { count?: number; bytes?: number };
+    bytes = parsed.bytes ?? 0;
+    objects = parsed.count ?? 0;
+  } catch {
+    // keep zeros; a missing size renders as 0 B
+  }
+  return { path, bytes, objects };
+}
+
+type LineHandler = (out: ParsedCollector, rest: string) => void;
+
+const LINE_HANDLERS = new Map<string, LineHandler>([
+  [
+    "PAUSED",
+    (out, rest) => {
+      out.paused = rest.trim() === "1";
+    },
+  ],
+  [
+    "UNIT",
+    (out, rest) => {
+      const [name, value] = splitNameValue(rest);
+      out.units[name] = value;
+    },
+  ],
+  [
+    "TIMER",
+    (out, rest) => {
+      const [name, value] = splitNameValue(rest);
+      out.timers[name] = parseEpoch(value);
+    },
+  ],
+  [
+    "LOG",
+    (out, rest) => {
+      const [name, value] = splitNameValue(rest);
+      out.logs[name] = value;
+    },
+  ],
+  [
+    "PROGRESS",
+    (out, rest) => {
+      const [name, value] = splitNameValue(rest);
+      out.progress[name] = value;
+    },
+  ],
+  [
+    "SAMPLED",
+    (out, rest) => {
+      const value = Number(rest.trim());
+      if (Number.isFinite(value) && value > 0) out.sampled = value;
+    },
+  ],
+  [
+    "NOTE",
+    (out, rest) => {
+      out.notes.push(rest.trim());
+    },
+  ],
+  [
+    "SIZE",
+    (out, rest) => {
+      out.sizes.push(parseSize(rest));
+    },
+  ],
+]);
+
 export function parseCollector(text: string): ParsedCollector {
   const out: ParsedCollector = { paused: false, units: {}, timers: {}, logs: {}, progress: {}, sizes: [], notes: [] };
   for (const raw of text.split("\n")) {
@@ -121,40 +198,7 @@ export function parseCollector(text: string): ParsedCollector {
     const split = line.indexOf(" ");
     if (split < 0) continue;
     const kind = line.slice(0, split);
-    const rest = line.slice(split + 1);
-    if (kind === "PAUSED") {
-      out.paused = rest.trim() === "1";
-    } else if (kind === "UNIT" || kind === "TIMER") {
-      const sp = rest.indexOf(" ");
-      const name = sp < 0 ? rest : rest.slice(0, sp);
-      const value = sp < 0 ? "" : rest.slice(sp + 1);
-      if (kind === "UNIT") out.units[name] = value;
-      else out.timers[name] = parseEpoch(value);
-    } else if (kind === "LOG" || kind === "PROGRESS") {
-      const sp = rest.indexOf(" ");
-      const name = sp < 0 ? rest : rest.slice(0, sp);
-      const value = sp < 0 ? "" : rest.slice(sp + 1);
-      if (kind === "LOG") out.logs[name] = value;
-      else out.progress[name] = value;
-    } else if (kind === "SAMPLED") {
-      const value = Number(rest.trim());
-      if (Number.isFinite(value) && value > 0) out.sampled = value;
-    } else if (kind === "NOTE") {
-      out.notes.push(rest.trim());
-    } else if (kind === "SIZE") {
-      const sp = rest.indexOf(" ");
-      const path = sp < 0 ? rest : rest.slice(0, sp);
-      let bytes = 0;
-      let objects = 0;
-      try {
-        const parsed = JSON.parse(sp < 0 ? "{}" : rest.slice(sp + 1)) as { count?: number; bytes?: number };
-        bytes = parsed.bytes ?? 0;
-        objects = parsed.count ?? 0;
-      } catch {
-        // keep zeros; a missing size renders as 0 B
-      }
-      out.sizes.push({ path, bytes, objects });
-    }
+    LINE_HANDLERS.get(kind)?.(out, line.slice(split + 1));
   }
   return out;
 }

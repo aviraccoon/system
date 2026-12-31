@@ -34,6 +34,12 @@ function normalizeSlashes(path: string): string {
   return path.split("\\").join("/");
 }
 
+function segmentError(parts: string[]): string | undefined {
+  if (parts.includes("..") || parts.includes(".")) return "a relative path segment";
+  if (parts.some((part) => !part)) return "an empty path segment";
+  return undefined;
+}
+
 /**
  * Map a `~/.config/raccache/ignore` line onto a rule for `dest`.
  *
@@ -48,9 +54,8 @@ function userRule(line: string, dest: string): { rule?: string; error?: string }
   if (path !== dest && !path.startsWith(`${dest}/`)) return {};
   const rest = path.slice(dest.length).replace(/^\//, "");
   if (!rest) return { error: `'${line}' would exclude the whole '${dest}' target` };
-  const parts = rest.split("/");
-  if (parts.includes("..") || parts.includes(".")) return { error: `'${line}' has a relative path segment` };
-  if (parts.some((part) => !part)) return { error: `'${line}' has an empty path segment` };
+  const segment = segmentError(rest.split("/"));
+  if (segment) return { error: `'${line}' has ${segment}` };
   // A path made only of glob syntax (`*`, `**`, `?`, brackets, braces) matches
   // every entry at some level, and with --delete-excluded that empties part of
   // the destination instead of failing the run: require one literal character.
@@ -73,11 +78,63 @@ export function sliceRule(entry: string): { rule?: string; error?: string } {
   const subtree = normalizeSlashes(entry).trim().replace(/^\.\//, "").endsWith("/");
   const path = slicePath(entry);
   if (!path) return { error: `--path '${entry}' is empty` };
-  const parts = path.split("/");
-  if (parts.includes(".") || parts.includes("..")) {
+  const segment = segmentError(path.split("/"));
+  if (segment === "a relative path segment") {
     return { error: `--path '${entry}' has a relative path segment` };
   }
   return { rule: `+ /${path}${subtree ? "/**" : ""}` };
+}
+
+type RuleKind = keyof FilterStats;
+
+interface RuleSink {
+  lines: string[];
+  stats: FilterStats;
+  push: (rule: string, kind: RuleKind) => void;
+}
+
+function createRuleSink(repoCount: number): RuleSink {
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  const stats: FilterStats = { include: 0, exclude: 0, gitignore: 0, user: 0, slice: 0, repos: repoCount };
+  const push = (rule: string, kind: RuleKind): void => {
+    if (seen.has(rule)) return;
+    seen.add(rule);
+    lines.push(rule);
+    stats[kind]++;
+  };
+  return { lines, stats, push };
+}
+
+function addRepoIgnores(repoIgnores: RepoIgnores[], push: RuleSink["push"]): void {
+  for (const { repo, entries } of repoIgnores) {
+    const prefix = repo ? `${escapeGlob(normalizeSlashes(repo))}/` : "";
+    for (const entry of entries) {
+      const path = normalizeSlashes(entry);
+      if (!path) continue;
+      push(`- /${prefix}${escapeGlob(path)}`, "gitignore");
+    }
+  }
+}
+
+function addUserIgnore(lines: string[], dest: string, sink: RuleSink, errors: string[]): void {
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const { rule, error } = userRule(trimmed, dest);
+    if (error) errors.push(error);
+    else if (rule) sink.push(rule, "user");
+  }
+}
+
+function addSlice(slice: string[], sink: RuleSink, errors: string[]): void {
+  for (const entry of slice) {
+    const { rule, error } = sliceRule(entry);
+    if (error) errors.push(error);
+    else if (rule) sink.push(rule, "slice");
+  }
+  // Not an entry, so it must not count as one.
+  if (slice.length > 0) sink.lines.push("- /**");
 }
 
 export function buildFilters(opts: {
@@ -90,62 +147,22 @@ export function buildFilters(opts: {
   slice?: string[];
 }): FilterResult {
   const repoIgnores = opts.repoIgnores ?? [];
-  const lines: string[] = [];
-  const seen = new Set<string>();
   const errors: string[] = [];
-  const stats: FilterStats = {
-    include: 0,
-    exclude: 0,
-    gitignore: 0,
-    user: 0,
-    slice: 0,
-    repos: repoIgnores.length,
-  };
-
-  const push = (rule: string, kind: "include" | "exclude" | "gitignore" | "user" | "slice") => {
-    if (seen.has(rule)) return;
-    seen.add(rule);
-    lines.push(rule);
-    stats[kind]++;
-  };
-
-  const slice = opts.slice ?? [];
+  const sink = createRuleSink(repoIgnores.length);
 
   // Exceptions first: the first match wins, and everything unmatched is kept.
-  for (const pattern of opts.include) push(`+ ${pattern}`, "include");
-  for (const pattern of opts.exclude) push(`- ${pattern}`, "exclude");
-
-  for (const { repo, entries } of repoIgnores) {
-    const prefix = repo ? `${escapeGlob(normalizeSlashes(repo))}/` : "";
-    for (const entry of entries) {
-      const path = normalizeSlashes(entry);
-      if (!path) continue;
-      if (path.endsWith("/")) push(`- /${prefix}${escapeGlob(path)}`, "gitignore");
-      else push(`- /${prefix}${escapeGlob(path)}`, "gitignore");
-    }
-  }
-
-  for (const line of opts.userIgnore) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const { rule, error } = userRule(trimmed, opts.dest);
-    if (error) errors.push(error);
-    else if (rule) push(rule, "user");
-  }
+  for (const pattern of opts.include) sink.push(`+ ${pattern}`, "include");
+  for (const pattern of opts.exclude) sink.push(`- ${pattern}`, "exclude");
+  addRepoIgnores(repoIgnores, sink.push);
+  addUserIgnore(opts.userIgnore, opts.dest, sink, errors);
 
   // A slice restricts the pass to these paths. It sits after the target's own
   // rules, so what those exclude stays excluded inside it, and the catch-all closes
   // the list so nothing outside it is listed. A sliced sync must not pass
   // --delete-excluded: the excluded rest would then be deleted at the destination.
-  for (const entry of slice) {
-    const { rule, error } = sliceRule(entry);
-    if (error) errors.push(error);
-    else if (rule) push(rule, "slice");
-  }
-  // Not an entry, so it must not count as one.
-  if (slice.length > 0) lines.push("- /**");
+  addSlice(opts.slice ?? [], sink, errors);
 
-  return { lines, errors, stats };
+  return { lines: sink.lines, errors, stats: sink.stats };
 }
 
 /** The generated filter file: a header, then one rule per line. */

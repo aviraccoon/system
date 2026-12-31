@@ -1,3 +1,4 @@
+import "./test-env";
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
@@ -13,6 +14,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { NtfyFetcher } from "../../llm/pi/extensions/shared/ntfy";
 import { showRunProgress } from "./collect";
 import { DEFAULT_EXCLUDE, DEFAULT_INCLUDE, paths, type Settings, type Target } from "./config";
 import { parseRunProgress } from "./format";
@@ -217,6 +219,11 @@ exit 0
     return { root, configDir, log: join(root, "raccache.log"), note, brctlLog, syncCount, argsFile };
   };
 
+  const noFetch: NtfyFetcher = async () => {
+    throw new Error("fetch should not run");
+  };
+  const runDeps = { observeDeps: { run: () => null, readPowerSupply: () => [] }, fetch: noFetch };
+
   /** Run against a scratch config and a scratch log, without the machine's secrets. */
   const isolatedRun = async (configDir: string, log: string, options: RunOptions = {}): Promise<number> => {
     const saved = {
@@ -226,9 +233,9 @@ exit 0
     };
     process.env.RACCACHE_LOG = log;
     process.env.RACCACHE_SECRETS_ENV = join(configDir, "no-secrets.env");
-    delete process.env.RACCACHE_CONFIG_DIR;
+    process.env.RACCACHE_CONFIG_DIR = configDir;
     try {
-      return await runBackup({ configDir, platform: "linux", ...options });
+      return await runBackup({ configDir, platform: "linux", ...options }, runDeps);
     } finally {
       for (const [key, value] of Object.entries({
         RACCACHE_LOG: saved.log,
@@ -302,5 +309,94 @@ exit 0
     expect(text).toContain("'nope.pdf' is not found (or not readable) under");
     expect(text).toContain("'sub' is a directory - add a trailing slash");
     expect(text).toContain("'note.pdf/' names a file - drop the trailing slash");
+  });
+
+  test("preflight failures log an error without touching a target", async () => {
+    const missingRclone = harness();
+    writeFileSync(join(missingRclone.configDir, "config"), `RCLONE=/nonexistent/rclone\nPOWER_GUARD=0\n`);
+    expect(await isolatedRun(missingRclone.configDir, missingRclone.log)).toBe(1);
+    expect(readFileSync(missingRclone.log, "utf8")).toContain("ERROR: rclone not runnable");
+
+    const badConfig = harness();
+    writeFileSync(join(badConfig.configDir, "targets.toml"), `[[target]]\ndest = "dev"\n`);
+    expect(await isolatedRun(badConfig.configDir, badConfig.log)).toBe(1);
+    expect(readFileSync(badConfig.log, "utf8")).toContain("ERROR: target 1: missing 'src'");
+
+    const missingRemote = harness();
+    writeFileSync(
+      join(missingRemote.configDir, "destinations.toml"),
+      `[[destination]]\nname = "stub"\nremote = "other:laptop"\n`,
+    );
+    expect(await isolatedRun(missingRemote.configDir, missingRemote.log)).toBe(1);
+    expect(readFileSync(missingRemote.log, "utf8")).toContain("not configured as rclone remotes: stub (other:laptop)");
+  });
+
+  test("pause file and held lock skip the run", async () => {
+    const paused = harness();
+    writeFileSync(join(paused.configDir, "pause"), "");
+    expect(await isolatedRun(paused.configDir, paused.log)).toBe(0);
+    expect(readFileSync(paused.log, "utf8")).toContain("exists - skipping");
+
+    const locked = harness();
+    mkdirSync(join(locked.configDir, "lock"));
+    writeFileSync(join(locked.configDir, "lock", "pid"), `${process.pid}\n`);
+    expect(await isolatedRun(locked.configDir, locked.log)).toBe(0);
+    expect(readFileSync(locked.log, "utf8")).toContain("already running");
+  });
+
+  test("guard failure at the start skips with exit 0", async () => {
+    const { configDir, log } = harness();
+    writeFileSync(
+      join(configDir, "config"),
+      `RCLONE=${join(configDir, "..", "rclone")}\nBRCTL=${join(configDir, "..", "brctl")}\nPOWER_GUARD=0\nHOME_GATEWAY=203.0.113.1\n`,
+    );
+    expect(await isolatedRun(configDir, log)).toBe(0);
+    expect(readFileSync(log, "utf8")).toContain("skip: guard condition not met at start");
+  });
+
+  test("unknown scope names fail before any pass", async () => {
+    const target = harness();
+    expect(await isolatedRun(target.configDir, target.log, { only: "ghost" })).toBe(1);
+    expect(readFileSync(target.log, "utf8")).toContain("ERROR: no target named 'ghost'");
+    const destination = harness();
+    expect(await isolatedRun(destination.configDir, destination.log, { destination: "ghost" })).toBe(1);
+    expect(readFileSync(destination.log, "utf8")).toContain("ERROR: no destination named 'ghost'");
+  });
+
+  test("missing sources skip and filter failures fail the pair", async () => {
+    const missingSrc = harness();
+    writeFileSync(
+      join(missingSrc.configDir, "targets.toml"),
+      `[[target]]\ndest = "dev"\nsrc = "${join(missingSrc.root, "src")}"\n\n[[target]]\ndest = "gone"\nsrc = "/nonexistent/raccache-src"\n`,
+    );
+    expect(await isolatedRun(missingSrc.configDir, missingSrc.log)).toBe(0);
+    expect(readFileSync(missingSrc.log, "utf8")).toContain("stub/gone SKIPPED (missing): /nonexistent/raccache-src");
+
+    const ruleError = harness();
+    writeFileSync(join(ruleError.configDir, "ignore"), "dev/**\n");
+    expect(await isolatedRun(ruleError.configDir, ruleError.log)).toBe(1);
+    expect(readFileSync(ruleError.log, "utf8")).toContain(
+      "stub/dev FAILED: 'dev/**' would exclude the whole 'dev' target",
+    );
+
+    const buildError = harness();
+    mkdirSync(join(buildError.configDir, "filter.dev.tmp"));
+    expect(await isolatedRun(buildError.configDir, buildError.log)).toBe(1);
+    expect(readFileSync(buildError.log, "utf8")).toContain("stub/dev FAILED to build filters:");
+  });
+
+  test("repo gitignore errors are logged while the pass continues", async () => {
+    const { configDir, log, root } = harness();
+    mkdirSync(join(root, "src", ".git"));
+    writeFileSync(
+      join(configDir, "config"),
+      `RCLONE=${join(configDir, "..", "rclone")}\nBRCTL=${join(configDir, "..", "brctl")}\nGIT=/nonexistent/git\nPOWER_GUARD=0\n`,
+    );
+    writeFileSync(
+      join(configDir, "targets.toml"),
+      `[[target]]\ndest = "dev"\nsrc = "${join(configDir, "..", "src")}"\ngitignore = true\n`,
+    );
+    expect(await isolatedRun(configDir, log)).toBe(0);
+    expect(readFileSync(log, "utf8")).toContain("filters dev: ");
   });
 });

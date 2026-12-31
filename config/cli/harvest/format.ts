@@ -44,7 +44,7 @@ export function localDateString(d: Date): string {
 }
 
 /** Monday 00:00 local of the week containing d. */
-export function mondayOf(d: Date): Date {
+function mondayOf(d: Date): Date {
   const m = new Date(d.getFullYear(), d.getMonth(), d.getDate());
   const day = (m.getDay() + 6) % 7; // 0 = Monday
   m.setDate(m.getDate() - day);

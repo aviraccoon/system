@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Fetcher, ntfyUrl, push, resolveNtfyUrl } from "./ntfy";
+import { ntfyUrl } from "../shared/ntfy";
+import { type Fetcher, push, resolveNtfyUrl } from "./ntfy";
 
 describe("ntfyUrl", () => {
   test("a bare topic becomes an ntfy.sh URL", () => {
@@ -69,11 +70,15 @@ describe("push", () => {
       },
     });
     try {
-      const result = await push(`http://127.0.0.1:${server.port}/alerts`, {
-        title: "pi needs you",
-        body: "acme, a dialog is waiting",
-        priority: "high",
-      });
+      const result = await push(
+        `http://127.0.0.1:${server.port}/alerts`,
+        {
+          title: "pi needs you",
+          body: "acme, a dialog is waiting",
+          priority: "high",
+        },
+        fetch,
+      );
       expect(result).toEqual({ sent: true });
       expect(requests).toEqual([
         {
@@ -91,7 +96,7 @@ describe("push", () => {
   test("a non-2xx reply is a failure with the status in the reason", async () => {
     const server = Bun.serve({ port: 0, fetch: () => new Response("no", { status: 507 }) });
     try {
-      const result = await push(`http://127.0.0.1:${server.port}/alerts`, { title: "t", body: "b" });
+      const result = await push(`http://127.0.0.1:${server.port}/alerts`, { title: "t", body: "b" }, fetch);
       expect(result.sent).toBe(false);
       expect(result.reason).toBe("ntfy replied 507");
     } finally {

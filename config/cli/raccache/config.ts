@@ -5,7 +5,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { join, posix, sep } from "node:path";
+import { join } from "node:path";
 
 // Included even when a repo's .gitignore excludes them: local-only files that
 // cannot be regenerated. `.env` covers the family (`.env.local`, ...).
@@ -27,7 +27,7 @@ export const DEFAULT_EXCLUDE = [
   ".cache/**",
 ];
 
-export const DEFAULT_BW_LIMIT = "63M";
+const DEFAULT_BW_LIMIT = "63M";
 
 export interface Target {
   /** Directory under a destination root, e.g. "dev". */
@@ -69,22 +69,22 @@ export interface Settings {
   exclude: string[];
 }
 
-export function configDir(home = homedir()): string {
+function configDir(home = homedir()): string {
   return process.env.RACCACHE_CONFIG_DIR ?? join(home, ".config/raccache");
 }
 
-export function logPath(platform = process.platform, home = homedir()): string {
+function logPath(platform = process.platform, home = homedir()): string {
   if (process.env.RACCACHE_LOG) return process.env.RACCACHE_LOG;
   if (platform === "darwin") return join(home, "Library/Logs/raccache.log");
   const state = process.env.XDG_STATE_HOME ?? join(home, ".local/state");
   return join(state, "raccache/raccache.log");
 }
 
-export function envOrSetting(env: string, fallback: string): string {
+function envOrSetting(env: string, fallback: string): string {
   return process.env[env] ?? fallback;
 }
 
-export function expandHome(path: string, home = homedir()): string {
+function expandHome(path: string, home = homedir()): string {
   if (path === "~") return home;
   if (path.startsWith("~/")) return join(home, path.slice(2));
   return path;
@@ -139,7 +139,7 @@ export function parseSettings(
   return { settings, warnings };
 }
 
-export function loadSettings(configDirPath = configDir()): { settings: Settings; warnings: string[] } {
+function loadSettings(configDirPath = configDir()): { settings: Settings; warnings: string[] } {
   const file = join(configDirPath, "config");
   const parsed = existsSync(file) ? parseSettings(readFileSync(file, "utf8")) : { settings: {}, warnings: [] };
   const settings: Settings = {
@@ -173,7 +173,7 @@ export function parseEnvFile(text: string): Record<string, string> {
   return env;
 }
 
-export function loadEnvFile(file: string): Record<string, string> {
+function loadEnvFile(file: string): Record<string, string> {
   return existsSync(file) ? parseEnvFile(readFileSync(file, "utf8")) : {};
 }
 
@@ -183,7 +183,7 @@ export function loadEnvFile(file: string): Record<string, string> {
  * is read on top, so an unmanaged machine can override any value. The path is
  * overridable so a test does not read the machine's own secrets.
  */
-export function secretsEnvPath(): string {
+function secretsEnvPath(): string {
   return process.env.RACCACHE_SECRETS_ENV ?? "/run/secrets/rendered/raccache.env";
 }
 
@@ -191,32 +191,54 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Validate one target table; returns an error string when it is unusable. */
-export function validateTarget(raw: unknown, home = homedir()): { target?: Target; error?: string } {
-  if (!isPlainObject(raw)) return { error: "target must be a table" };
-  const known = new Set(["dest", "src", "gitignore"]);
-  for (const key of Object.keys(raw)) {
-    if (!known.has(key)) return { error: `unknown field '${key}'` };
-  }
-  const dest = raw.dest;
-  if (typeof dest !== "string" || !dest) return { error: "missing 'dest'" };
-  if (dest.includes(",")) return { error: "dest must not contain a comma" };
-  if (/\s/.test(dest)) return { error: "dest must not contain whitespace" };
+const TARGET_FIELDS = ["dest", "src", "gitignore"];
+const DESTINATION_FIELDS = ["name", "remote", "mode", "flags"];
+
+function unknownField(row: Record<string, unknown>, known: string[]): string | undefined {
+  const key = Object.keys(row).find((candidate) => !known.includes(candidate));
+  return key === undefined ? undefined : `unknown field '${key}'`;
+}
+
+function nameError(value: unknown, field: string): string | undefined {
+  if (typeof value !== "string" || !value) return `missing '${field}'`;
+  if (value.includes(",")) return `${field} must not contain a comma`;
+  if (/\s/.test(value)) return `${field} must not contain whitespace`;
+  return undefined;
+}
+
+function validateDest(raw: unknown): { dest?: string; error?: string } {
+  const error = nameError(raw, "dest");
+  if (error) return { error };
+  const dest = raw as string;
   if (dest.startsWith("/") || dest.includes("\\")) return { error: `dest '${dest}' must be a relative path` };
-  const parts = dest.split("/");
-  if (parts.some((part) => !part || part === "." || part === ".."))
+  if (dest.split("/").some((part) => !part || part === "." || part === ".."))
     return { error: `dest '${dest}' has an empty or relative segment` };
-  const src = raw.src;
-  if (typeof src !== "string" || !src) return { error: "missing 'src'" };
-  const expanded = expandHome(src, home);
-  if (!expanded.startsWith("/")) return { error: `src '${src}' must be absolute or start with ~/` };
+  return { dest };
+}
+
+function validateSrc(raw: unknown, home: string): { src?: string; error?: string } {
+  if (typeof raw !== "string" || !raw) return { error: "missing 'src'" };
+  const expanded = expandHome(raw, home);
+  if (!expanded.startsWith("/")) return { error: `src '${raw}' must be absolute or start with ~/` };
+  return { src: expanded };
+}
+
+/** Validate one target table; returns an error string when it is unusable. */
+function validateTarget(raw: unknown, home = homedir()): { target?: Target; error?: string } {
+  if (!isPlainObject(raw)) return { error: "target must be a table" };
+  const badField = unknownField(raw, TARGET_FIELDS);
+  if (badField) return { error: badField };
+  const { dest, error: destError } = validateDest(raw.dest);
+  if (destError || !dest) return { error: destError };
+  const { src, error: srcError } = validateSrc(raw.src, home);
+  if (srcError || !src) return { error: srcError };
   if (raw.gitignore !== undefined && typeof raw.gitignore !== "boolean")
     return { error: "'gitignore' must be true or false" };
-  return { target: { dest, src: expanded, gitignore: raw.gitignore === true } };
+  return { target: { dest, src, gitignore: raw.gitignore === true } };
 }
 
 /** Read and validate the TOML manifest of what this machine mirrors. */
-export function parseTargets(text: string, home = homedir()): { targets: Target[]; errors: string[] } {
+function parseTargets(text: string, home = homedir()): { targets: Target[]; errors: string[] } {
   let doc: unknown;
   try {
     doc = Bun.TOML.parse(text);
@@ -247,16 +269,14 @@ export function parseTargets(text: string, home = homedir()): { targets: Target[
 }
 
 /** One destination table; `{host}` is the short hostname, so every machine keeps its own directory. */
-export function validateDestination(raw: unknown, host: string): { destination?: Destination; error?: string } {
+function validateDestination(raw: unknown, host: string): { destination?: Destination; error?: string } {
   if (!isPlainObject(raw)) return { error: "destination must be a table" };
-  const known = new Set(["name", "remote", "mode", "flags"]);
-  for (const key of Object.keys(raw)) {
-    if (!known.has(key)) return { error: `unknown field '${key}'` };
-  }
+  const badField = unknownField(raw, DESTINATION_FIELDS);
+  if (badField) return { error: badField };
   const name = raw.name;
   if (typeof name !== "string" || !name) return { error: "missing 'name'" };
-  if (name.includes(",")) return { error: "name must not contain a comma" };
-  if (/\s/.test(name)) return { error: "name must not contain whitespace" };
+  const nameErr = nameError(name, "name");
+  if (nameErr) return { error: nameErr };
   const remote = raw.remote;
   if (typeof remote !== "string" || !remote.includes(":"))
     return { error: `remote '${String(remote)}' must look like remote:path` };
@@ -311,56 +331,74 @@ export function parseDestinations(text: string, host: string): { destinations: D
   return { destinations, errors };
 }
 
+const DEVICE_FIELDS = ["name", "local", "ssh", "units"];
+
+function unknownDeviceFields(index: number, row: Record<string, unknown>): string[] {
+  return Object.keys(row)
+    .filter((key) => !DEVICE_FIELDS.includes(key))
+    .map((key) => `device ${index + 1}: unknown field '${key}'`);
+}
+
+function parseDeviceUnits(
+  index: number,
+  entries: unknown[],
+): { units: Array<{ unit: string; log: string }>; errors: string[] } {
+  const units: Array<{ unit: string; log: string }> = [];
+  const errors: string[] = [];
+  for (const entry of entries) {
+    if (!isPlainObject(entry) || typeof entry.unit !== "string" || typeof entry.log !== "string") {
+      errors.push(`device ${index + 1}: each unit needs 'unit' and 'log' strings`);
+      continue;
+    }
+    units.push({ unit: entry.unit, log: entry.log });
+  }
+  return { units, errors };
+}
+
+function parseDeviceRow(index: number, row: unknown): { device?: Device; errors: string[] } {
+  if (!isPlainObject(row)) return { errors: [`device ${index + 1}: device must be a table`] };
+  const errors = unknownDeviceFields(index, row);
+  const name = row.name;
+  if (typeof name !== "string" || !name) {
+    errors.push(`device ${index + 1}: missing 'name'`);
+    return { errors };
+  }
+  const local = row.local === true;
+  const ssh = typeof row.ssh === "string" && row.ssh ? row.ssh : undefined;
+  if (local === Boolean(ssh)) {
+    errors.push(`device ${index + 1}: set either 'local = true' or 'ssh = "host"'`);
+    return { errors };
+  }
+  if (row.units !== undefined && !Array.isArray(row.units)) {
+    errors.push(`device ${index + 1}: 'units' must be an array of tables`);
+    return { errors };
+  }
+  const { units, errors: unitErrors } = parseDeviceUnits(index, Array.isArray(row.units) ? row.units : []);
+  errors.push(...unitErrors);
+  return { device: { name, local, ssh, units }, errors };
+}
+
 export function parseDevices(text: string): { devices: Device[]; errors: string[] } {
   const parsed = parseTables(text, "device");
   const devices: Device[] = [];
   const errors = [...parsed.errors];
   const seen = new Set<string>();
   for (const [index, row] of parsed.rows.entries()) {
-    if (!isPlainObject(row)) {
-      errors.push(`device ${index + 1}: device must be a table`);
+    const { device, errors: rowErrors } = parseDeviceRow(index, row);
+    errors.push(...rowErrors);
+    if (!device) continue;
+    if (seen.has(device.name)) {
+      errors.push(`device ${index + 1}: duplicate name '${device.name}'`);
       continue;
     }
-    for (const key of Object.keys(row)) {
-      if (!["name", "local", "ssh", "units"].includes(key)) errors.push(`device ${index + 1}: unknown field '${key}'`);
-    }
-    const name = row.name;
-    if (typeof name !== "string" || !name) {
-      errors.push(`device ${index + 1}: missing 'name'`);
-      continue;
-    }
-    const local = row.local === true;
-    const ssh = typeof row.ssh === "string" && row.ssh ? row.ssh : undefined;
-    if (local === Boolean(ssh)) {
-      errors.push(`device ${index + 1}: set either 'local = true' or 'ssh = "host"'`);
-      continue;
-    }
-    const units: Array<{ unit: string; log: string }> = [];
-    if (row.units !== undefined) {
-      if (!Array.isArray(row.units)) {
-        errors.push(`device ${index + 1}: 'units' must be an array of tables`);
-        continue;
-      }
-      for (const entry of row.units) {
-        if (!isPlainObject(entry) || typeof entry.unit !== "string" || typeof entry.log !== "string") {
-          errors.push(`device ${index + 1}: each unit needs 'unit' and 'log' strings`);
-          continue;
-        }
-        units.push({ unit: entry.unit, log: entry.log });
-      }
-    }
-    if (seen.has(name)) {
-      errors.push(`device ${index + 1}: duplicate name '${name}'`);
-      continue;
-    }
-    seen.add(name);
-    devices.push({ name, local, ssh, units });
+    seen.add(device.name);
+    devices.push(device);
   }
   return { devices, errors };
 }
 
 /** This machine's own device entry, used when no devices.toml exists. */
-export function localDevice(name = hostname().split(".")[0]): Device {
+function localDevice(name = hostname().split(".")[0]): Device {
   return { name, local: true, units: [] };
 }
 
@@ -447,9 +485,4 @@ export function paths({
     ntfy: join(dir, "ntfy-url"),
     log: logPath(platform, home),
   };
-}
-
-/** Paths in the machine config are written with `/`; normalize for the OS. */
-export function toHostPath(path: string): string {
-  return sep === "/" ? path : path.split(posix.sep).join(sep);
 }

@@ -36,14 +36,37 @@ export function parseSysfsPower(texts: string[]): boolean | undefined {
   return texts.some((text) => text.trim() === "1");
 }
 
-function darwinObservation(): GuardObservation {
-  const run = (command: string, args: string[]): string | null => {
-    try {
-      return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
-    } catch {
-      return null;
-    }
-  };
+export type GuardRunFn = (command: string, args: string[]) => string | null;
+
+export interface ObserveDeps {
+  run: GuardRunFn;
+  readPowerSupply: () => string[];
+}
+
+function defaultRun(command: string, args: string[]): string | null {
+  try {
+    return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
+  } catch {
+    return null;
+  }
+}
+
+function readSysfsPower(): string[] {
+  try {
+    const supplies = readdirSync("/sys/class/power_supply");
+    return supplies.flatMap((name) => {
+      try {
+        return [readFileSync(`/sys/class/power_supply/${name}/online`, "utf8")];
+      } catch {
+        return [];
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+
+function darwinObservation(run: GuardRunFn): GuardObservation {
   const batt = run("pmset", ["-g", "batt"]);
   const route = run("route", ["-n", "get", "default"]);
   return {
@@ -52,39 +75,22 @@ function darwinObservation(): GuardObservation {
   };
 }
 
-function linuxObservation(): GuardObservation {
-  let online: string[] = [];
-  try {
-    const supplies = readdirSync("/sys/class/power_supply");
-    online = supplies.flatMap((name) => {
-      try {
-        return [readFileSync(`/sys/class/power_supply/${name}/online`, "utf8")];
-      } catch {
-        return [];
-      }
-    });
-  } catch {
-    online = [];
-  }
-  let gateway: string | undefined;
-  try {
-    gateway = parseLinuxGateway(
-      execFileSync("ip", ["route", "show", "default"], {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        timeout: 10_000,
-      }),
-    );
-  } catch {
-    gateway = undefined;
-  }
-  return { acPower: parseSysfsPower(online), gateway };
+function linuxObservation(run: GuardRunFn, readPowerSupply: () => string[]): GuardObservation {
+  const route = run("ip", ["route", "show", "default"]);
+  return {
+    acPower: parseSysfsPower(readPowerSupply()),
+    gateway: route === null ? undefined : parseLinuxGateway(route),
+  };
 }
 
-export function observe(platform = process.platform): GuardObservation {
-  if (platform === "darwin") return darwinObservation();
-  if (platform === "linux") return linuxObservation();
+export function observe(platform: NodeJS.Platform, deps: ObserveDeps): GuardObservation {
+  if (platform === "darwin") return darwinObservation(deps.run);
+  if (platform === "linux") return linuxObservation(deps.run, deps.readPowerSupply);
   return {};
+}
+
+export function realObserveDeps(): ObserveDeps {
+  return { run: defaultRun, readPowerSupply: readSysfsPower };
 }
 
 export function guardVerdict(observation: GuardObservation, settings: GuardSettings): { ok: boolean; reason?: string } {

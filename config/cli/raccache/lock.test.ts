@@ -1,5 +1,6 @@
+import "./test-env";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { acquireLock, releaseLock } from "./lock";
@@ -62,6 +63,26 @@ describe("acquireLock", () => {
     acquireLock(dir, { pid: 4242 });
     acquireLock(dir, { pid: 4243, isAlive: () => false });
     expect(existsSync(`${dir}.stale.4243`)).toBe(false);
+  });
+
+  test("the default liveness probe uses the pid from the lock", () => {
+    acquireLock(dir, { pid: process.pid });
+    const live = acquireLock(dir, { pid: process.pid + 1 });
+    expect(live.acquired).toBe(false);
+    expect(live.reason).toContain(String(process.pid));
+
+    rmSync(dir, { recursive: true, force: true });
+    acquireLock(dir, { pid: Number.MAX_SAFE_INTEGER });
+    const reclaimed = acquireLock(dir, { pid: 4321 });
+    expect(reclaimed.acquired).toBe(true);
+  });
+
+  test("a failed stale rename loses the reclaim", () => {
+    acquireLock(dir, { pid: 4242 });
+    mkdirSync(`${dir}.stale.4243`);
+    writeFileSync(join(`${dir}.stale.4243`, "keep"), "x");
+    const second = acquireLock(dir, { pid: 4243, isAlive: () => false });
+    expect(second).toEqual({ acquired: false, reason: "lost the stale-lock reclaim" });
   });
 });
 

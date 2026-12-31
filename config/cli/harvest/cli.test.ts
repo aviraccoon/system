@@ -1,15 +1,21 @@
+import "./test-env";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { HarvestApiError } from "./api";
 import {
   concealMoney,
+  confirmDelete,
+  deleteConfirm,
   documentedCommands,
   handledCommands,
   handlerFor,
   helpText,
   isAliasListForm,
+  mapError,
   parseCli,
+  printResult,
 } from "./harvest";
 import { apiStub, assignment, makeDeps, timeEntry } from "./test-support";
 
@@ -384,22 +390,113 @@ describe("handlerFor", () => {
     }
     expect(handlerFor("resume")).toBeDefined();
   });
+
+  test("edit passes its flags to cmdEdit", async () => {
+    const api = apiStub({ request: [timeEntry({ id: 55, hours: 2 })] });
+    const { deps } = makeDeps(api);
+    const cli = parseCli(["edit", "55", "--hours", "2", "-n", "moved"]);
+    const handler = handlerFor("edit");
+    if (!handler) throw new Error("missing edit handler");
+    const result = await handler.run(deps, ["55"], cli);
+    expect(result.json).toEqual({ entry: timeEntry({ id: 55, hours: 2 }) });
+  });
+
+  test("delete with --force deletes", async () => {
+    const api = apiStub({ timeEntry: [timeEntry({ id: 55 })], deleteEntry: [() => undefined] });
+    const { deps } = makeDeps(api);
+    const handler = handlerFor("delete");
+    if (!handler) throw new Error("missing delete handler");
+    const forced = await handler.run(deps, ["55"], parseCli(["delete", "55", "--force"]));
+    expect(forced.text).toContain("deleted");
+  });
+
+  test("delete confirmation rejects without a TTY and reads answers when interactive", async () => {
+    await expect(
+      confirmDelete({
+        interactive: false,
+        prompt: () => {
+          throw new Error("prompt should not run");
+        },
+      }),
+    ).rejects.toThrow(/non-interactive/);
+    expect(await confirmDelete({ interactive: true, prompt: async () => "y" })).toBe(true);
+    expect(await confirmDelete({ interactive: true, prompt: async () => " YES " })).toBe(true);
+    expect(await confirmDelete({ interactive: true, prompt: async () => "n" })).toBe(false);
+  });
+
+  test("deleteConfirm returns no callback with --force and wires non-forced confirmation", async () => {
+    expect(deleteConfirm(true, false, async () => "y")).toBeUndefined();
+    const confirm = deleteConfirm(false, false, async () => "y");
+    await expect(confirm?.()).rejects.toThrow(/non-interactive/);
+    const interactive = deleteConfirm(false, true, async () => "y");
+    expect(await interactive?.()).toBe(true);
+  });
+});
+
+describe("result printing and error mapping", () => {
+  const cli = (args: string[]) => parseCli(args);
+
+  test("prints text or json, concealing money only in json", () => {
+    const lines: string[] = [];
+    printResult({ text: "plain", json: { totalAmount: 10, total: 2 } }, cli(["status"]), (line) => lines.push(line));
+    expect(lines).toEqual(["plain"]);
+    lines.length = 0;
+    printResult({ text: "plain", json: { totalAmount: 10, total: 2 } }, cli(["status", "--json"]), (line) =>
+      lines.push(line),
+    );
+    expect(JSON.parse(lines[0] ?? "{}")).toEqual({ totalAmount: 10, total: 2 });
+    lines.length = 0;
+    printResult(
+      { text: "plain", json: { totalAmount: 10, total: 2 } },
+      cli(["status", "--json", "--conceal"]),
+      (line) => lines.push(line),
+    );
+    expect(JSON.parse(lines[0] ?? "{}")).toEqual({ total: 2 });
+  });
+
+  test("maps Harvest API errors with auth and role hints", () => {
+    expect(mapError(new Error("other"))).toBeUndefined();
+    expect(mapError(new HarvestApiError(401, "unauthorized"))).toEqual({
+      code: 1,
+      lines: [
+        "harvest api error 401: unauthorized",
+        "(token invalid or expired — create a new one at https://id.getharvest.com/developers)",
+      ],
+    });
+    expect(mapError(new HarvestApiError(403, "forbidden"))).toEqual({
+      code: 1,
+      lines: ["harvest api error 403: forbidden", "(your Harvest role does not allow this action)"],
+    });
+    expect(mapError(new HarvestApiError(500, "boom"))).toEqual({
+      code: 1,
+      lines: ["harvest api error 500: boom"],
+    });
+  });
 });
 
 describe("CLI process", () => {
-  async function runHarvest(...args: string[]): Promise<{ stderr: string; code: number }> {
+  async function runHarvest(...args: string[]): Promise<{ stdout: string; stderr: string; code: number }> {
     const home = mkdtempSync(join(tmpdir(), "harvest-test-"));
     const proc = Bun.spawn([process.execPath, join(import.meta.dir, "harvest.ts"), ...args], {
-      env: { ...process.env, HOME: home },
+      env: {
+        ...process.env,
+        HOME: home,
+        XDG_CONFIG_HOME: join(home, ".config"),
+        XDG_CACHE_HOME: join(home, ".cache"),
+        HARVEST_TOKEN: "test-token",
+        HARVEST_ACCOUNT_ID: "test-account",
+        HARVEST_TOKEN_FILE: join(home, "no-token"),
+        HARVEST_ACCOUNT_FILE: join(home, "no-account"),
+      },
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [, stderr, code] = await Promise.all([
+    const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    return { stderr, code };
+    return { stdout, stderr, code };
   }
 
   test("a usage error exits 2", async () => {
@@ -434,6 +531,12 @@ describe("CLI process", () => {
     const project = await runHarvest("log", "--hours", "1:30");
     expect(project.code).toBe(2);
     expect(project.stderr).toContain("log: missing required flag --project");
+  });
+
+  test("an offline command builds runtime deps from the temp home", async () => {
+    const result = await runHarvest("alias");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("no aliases");
   });
 });
 

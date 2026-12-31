@@ -96,7 +96,7 @@ function errorMessage(body: unknown, statusText: string): string {
   return statusText || "request failed";
 }
 
-export function createClient(auth: HarvestAuth, userAgent: string, fetchImpl: typeof fetch = fetch): HarvestClient {
+export function createClient(auth: HarvestAuth, userAgent: string, fetchImpl: typeof fetch): HarvestClient {
   const base = "https://api.harvestapp.com/v2";
 
   async function request<T>(method: "GET" | "POST" | "PATCH" | "DELETE", path: string, body?: unknown): Promise<T> {

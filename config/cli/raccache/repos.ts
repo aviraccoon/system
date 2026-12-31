@@ -10,7 +10,7 @@ import type { RepoIgnores } from "./filters";
 
 // Regenerable directories a walk never needs to look inside. Repos nested
 // under them are either generated checkouts or ignored by their parent repo.
-export const DEFAULT_PRUNE = [
+const DEFAULT_PRUNE = [
   "node_modules",
   ".pnpm-store",
   ".yarn",
@@ -34,7 +34,7 @@ export const DEFAULT_PRUNE = [
   ".terraform",
 ];
 
-export const DEFAULT_MAX_DEPTH = 4;
+const DEFAULT_MAX_DEPTH = 4;
 
 /** Repository directories under `root`, deepest-last per level, sorted. */
 export function discoverRepos(root: string, options: { maxDepth?: number; prune?: string[] } = {}): string[] {

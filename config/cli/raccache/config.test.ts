@@ -1,8 +1,9 @@
+import "./test-env";
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadMachine, parseDestinations, parseDevices, parseEnvFile, paths } from "./config";
+import { loadMachine, parseDestinations, parseDevices, parseEnvFile, parseSettings, paths } from "./config";
 
 const dirs: string[] = [];
 const tempDir = (): string => {
@@ -81,8 +82,52 @@ describe("parseDevices", () => {
 
   test("rejects malformed units and duplicates", () => {
     expect(parseDevices(`[[device]]\nname = "x"\nssh = "h"\nunits = [{ unit = "a" }]\n`).errors[0]).toContain("unit");
+    const badUnits = parseDevices(`[[device]]\nname = "x"\nssh = "h"\nunits = "nope"\n`);
+    expect(badUnits.errors[0]).toContain("'units' must be an array of tables");
+    expect(badUnits.devices).toEqual([]);
     const text = `[[device]]\nname = "x"\nlocal = true\n\n[[device]]\nname = "x"\nssh = "h"\n`;
     expect(parseDevices(text).errors[0]).toContain("duplicate name");
+  });
+});
+
+describe("parseSettings", () => {
+  test("reads every key and merges defaults", () => {
+    const text = [
+      "# comment",
+      "",
+      "HOME_GATEWAY=192.168.1.1",
+      "POWER_GUARD=0",
+      "BW_LIMIT=10M",
+      "RCLONE=/opt/rclone",
+      "GIT=/opt/git",
+      "BRCTL=/opt/brctl",
+      "INCLUDE=a.md  b.md",
+      "EXCLUDE=x/** y/**",
+    ].join("\n");
+    const { settings, warnings } = parseSettings(text, { powerGuard: true, rclone: "default" });
+    expect(warnings).toEqual([]);
+    expect(settings).toEqual({
+      homeGateway: "192.168.1.1",
+      powerGuard: false,
+      bwLimit: "10M",
+      rclone: "/opt/rclone",
+      git: "/opt/git",
+      brctl: "/opt/brctl",
+      include: ["a.md", "b.md"],
+      exclude: ["x/**", "y/**"],
+    });
+  });
+
+  test("POWER_GUARD is true unless explicitly 0 or false", () => {
+    expect(parseSettings("POWER_GUARD=false").settings.powerGuard).toBe(false);
+    expect(parseSettings("POWER_GUARD=1").settings.powerGuard).toBe(true);
+    expect(parseSettings("POWER_GUARD=yes").settings.powerGuard).toBe(true);
+  });
+
+  test("reports malformed lines and unknown keys with line numbers", () => {
+    const { settings, warnings } = parseSettings("not-a-setting\nMYSTERY=1\nBW_LIMIT=5M\n");
+    expect(warnings).toEqual(["config line 1: not KEY=value", "config line 2: unknown key 'MYSTERY'"]);
+    expect(settings.bwLimit).toBe("5M");
   });
 });
 

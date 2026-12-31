@@ -53,16 +53,16 @@ export interface HarvestCache {
 
 export const DEFAULT_USER_AGENT = "harvest-cli/1.0 (personal script)";
 
-export const DEFAULT_OP_ITEM = "Harvest API";
-export const SOPS_TOKEN_PATH = "/run/secrets/harvest-token";
-export const SOPS_ACCOUNT_PATH = "/run/secrets/harvest-account-id";
+const DEFAULT_OP_ITEM = "Harvest API";
+const SOPS_TOKEN_PATH = "/run/secrets/harvest-token";
+const SOPS_ACCOUNT_PATH = "/run/secrets/harvest-account-id";
 
 export const CONFIG_DIR = join(homedir(), ".config", "harvest");
 export const CACHE_DIR = join(homedir(), ".cache", "harvest");
 export const BACKUP_DIR = join(homedir(), ".local", "share", "harvest", "backups");
 
 /** Timestamped default backup path in UTC. */
-export function backupPath(now: Date, dir = BACKUP_DIR): string {
+export function backupPath(now: Date, dir: string): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${now.getUTCFullYear()}-${pad(now.getUTCMonth() + 1)}-${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}-${String(now.getUTCMilliseconds()).padStart(3, "0")}Z`;
   return join(dir, `harvest-${stamp}.json`);
@@ -99,20 +99,20 @@ function writeJson(path: string, value: unknown): void {
   writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-export function loadConfig(dir = CONFIG_DIR): HarvestConfig {
+export function loadConfig(dir: string): HarvestConfig {
   const cfg = readJson<HarvestConfig>(join(dir, "config.json"));
   return { aliases: {}, ...cfg };
 }
 
-export function saveConfig(cfg: HarvestConfig, dir = CONFIG_DIR): void {
+export function saveConfig(cfg: HarvestConfig, dir: string): void {
   writeJson(join(dir, "config.json"), cfg);
 }
 
-export function loadCache(dir = CACHE_DIR): HarvestCache {
+export function loadCache(dir: string): HarvestCache {
   return readJson<HarvestCache>(join(dir, "cache.json")) ?? {};
 }
 
-export function saveCache(cache: HarvestCache, dir = CACHE_DIR): void {
+export function saveCache(cache: HarvestCache, dir: string): void {
   writeJson(join(dir, "cache.json"), cache);
 }
 
@@ -122,17 +122,23 @@ export function isFresh(cache: HarvestCache, key: string, ttlMs: number, nowMs: 
   return at !== undefined && nowMs - at < ttlMs;
 }
 
-function readTrimmed(path: string): string | null {
+export type ExecFn = (command: string, args: string[]) => { toString(): string };
+
+function defaultReadText(path: string): string | null {
   try {
-    const value = readFileSync(path, "utf8").trim();
-    return value === "" ? null : value;
+    return readFileSync(path, "utf8");
   } catch {
     return null;
   }
 }
 
+function readTrimmed(path: string, readText: (path: string) => string | null): string | null {
+  const value = readText(path)?.trim() ?? "";
+  return value === "" ? null : value;
+}
+
 /** 1Password CLI. Reads are audited by the 1Password app (the point of using it). */
-function opFields(op: OpConfig): { token: string; accountId: string } | { error: string } | null {
+function opFields(op: OpConfig, exec: ExecFn): { token: string; accountId: string } | { error: string } | null {
   const args = [
     "item",
     "get",
@@ -147,7 +153,7 @@ function opFields(op: OpConfig): { token: string; accountId: string } | { error:
   if (op.vault) args.push("--vault", op.vault);
   if (op.account) args.push("--account", op.account);
   try {
-    const out = execFileSync("op", args, { stdio: ["ignore", "pipe", "pipe"] });
+    const out = exec("op", args);
     const fields = JSON.parse(out.toString()) as Array<{ label: string; value: string }>;
     const token = fields.find((f) => f.label === (op.tokenField ?? "token"))?.value.trim();
     const accountId = fields.find((f) => f.label === (op.accountField ?? "account-id"))?.value.trim();
@@ -161,17 +167,17 @@ function opFields(op: OpConfig): { token: string; accountId: string } | { error:
   }
 }
 
-function secretValue(account: string): string | null {
+function secretValue(account: string, platform: NodeJS.Platform, exec: ExecFn): string | null {
   const attempts: Array<{ bin: string; args: string[] }> = [];
-  if (process.platform === "darwin") {
+  if (platform === "darwin") {
     attempts.push({ bin: "security", args: ["find-generic-password", "-s", "harvest", "-a", account, "-w"] });
   }
-  if (process.platform === "linux") {
+  if (platform === "linux") {
     attempts.push({ bin: "secret-tool", args: ["lookup", "service", "harvest", "account", account] });
   }
   for (const { bin, args } of attempts) {
     try {
-      const out = execFileSync(bin, args, { stdio: ["ignore", "pipe", "ignore"] });
+      const out = exec(bin, args);
       const value = out.toString().trim();
       if (value !== "") return value;
     } catch {
@@ -179,6 +185,22 @@ function secretValue(account: string): string | null {
     }
   }
   return null;
+}
+
+export interface AuthDeps {
+  opExec: ExecFn;
+  secretExec: ExecFn;
+  platform: NodeJS.Platform;
+  readText: (path: string) => string | null;
+}
+
+export function realAuthDeps(): AuthDeps {
+  return {
+    opExec: (command, args) => execFileSync(command, args, { stdio: ["ignore", "pipe", "pipe"] }),
+    secretExec: (command, args) => execFileSync(command, args, { stdio: ["ignore", "pipe", "ignore"] }),
+    platform: process.platform,
+    readText: defaultReadText,
+  };
 }
 
 /**
@@ -190,24 +212,30 @@ function secretValue(account: string): string | null {
  * 4. Platform secret store: macOS keychain / Linux secret-tool (libsecret);
  *    Windows relies on the other sources
  */
-export function resolveAuth(env: NodeJS.ProcessEnv = process.env, cfg: Partial<HarvestConfig> = {}): HarvestAuth {
+export function resolveAuth(
+  env: NodeJS.ProcessEnv = process.env,
+  cfg: Partial<HarvestConfig> = {},
+  deps: AuthDeps,
+): HarvestAuth {
   if (env.HARVEST_TOKEN && env.HARVEST_ACCOUNT_ID) {
     return { token: env.HARVEST_TOKEN, accountId: env.HARVEST_ACCOUNT_ID };
   }
-  const fromOp = opFields(cfg.op ?? {});
+  const fromOp = opFields(cfg.op ?? {}, deps.opExec);
   if (fromOp && "token" in fromOp) return fromOp;
   const opError = fromOp && "error" in fromOp ? fromOp.error : null;
-  const fileToken = env.HARVEST_TOKEN_FILE ? readTrimmed(env.HARVEST_TOKEN_FILE) : readTrimmed(SOPS_TOKEN_PATH);
-  const fileAccount = env.HARVEST_ACCOUNT_FILE ? readTrimmed(env.HARVEST_ACCOUNT_FILE) : readTrimmed(SOPS_ACCOUNT_PATH);
+  const readFile = (envPath: string | undefined, fallback: string): string | null =>
+    readTrimmed(envPath ? envPath : fallback, deps.readText);
+  const fileToken = readFile(env.HARVEST_TOKEN_FILE, SOPS_TOKEN_PATH);
+  const fileAccount = readFile(env.HARVEST_ACCOUNT_FILE, SOPS_ACCOUNT_PATH);
   if (fileToken && fileAccount) return { token: fileToken, accountId: fileAccount };
-  const token = secretValue("token");
-  const accountId = secretValue("account-id");
+  const token = secretValue("token", deps.platform, deps.secretExec);
+  const accountId = secretValue("account-id", deps.platform, deps.secretExec);
   if (token && accountId) return { token, accountId };
-  throw new Error(authSetupMessage(opError));
+  throw new Error(authSetupMessage(opError, deps.platform));
 }
 
 /** Pure: the setup instructions thrown when no auth source yields credentials. */
-export function authSetupMessage(opError: string | null = null): string {
+export function authSetupMessage(opError: string | null = null, platform: NodeJS.Platform = process.platform): string {
   const darwinSetup =
     "  macOS keychain:\n" +
     "  security add-generic-password -s harvest -a token -w <personal-access-token>\n" +
@@ -217,8 +245,7 @@ export function authSetupMessage(opError: string | null = null): string {
     "  echo -n <personal-access-token> | secret-tool store --label=harvest-token service harvest account token\n" +
     "  echo -n <account-id> | secret-tool store --label=harvest-account-id service harvest account account-id\n";
   const win32Setup = "  Windows: no system-store fallback — use 1Password or env vars (above).\n";
-  const platformSetup =
-    process.platform === "linux" ? linuxSetup : process.platform === "win32" ? win32Setup : darwinSetup;
+  const platformSetup = platform === "linux" ? linuxSetup : platform === "win32" ? win32Setup : darwinSetup;
   const opNote = opError === null ? "" : `\n(1Password lookup failed: ${opError})`;
   return (
     "no Harvest credentials found.\n" +
