@@ -40,6 +40,7 @@ import {
   findServerByExtension,
   KNOWN_SERVERS,
   serversForFile,
+  ungatedFirst,
 } from "./servers";
 import { clientKey, type EngineState, TARGET_NULL_TTL_MS } from "./state";
 import { updateStatusData, updateStatusDataThrottled } from "./status";
@@ -179,8 +180,7 @@ export async function getClient(state: EngineState, serverName: string): Promise
 
 /**
  * All servers that handle a file: detected + per-repo path overrides
- * (.lsp/config.json `paths`) + repo-gated linters with a config marker
- * up-tree (oxlint, biome).
+ * (.lsp/config.json `paths`) + repo-gated linters with a config marker up-tree.
  */
 export function getServersForFile(state: EngineState, filePath: string): DetectedServer[] {
   const base = serversForFile(filePath, state.detectedServers);
@@ -203,14 +203,14 @@ export function getServersForFile(state: EngineState, filePath: string): Detecte
   } else {
     result = base;
   }
-  return appendGatedLinters(state, filePath, result);
+  return ungatedFirst(appendGatedLinters(state, filePath, result));
 }
 
 /**
- * Repo-gated linters (oxlint, biome) serve any file whose tree carries
- * their config marker (or an `enabled` override), even when the session started
- * in a different directory. Detect on first touch and cache in detectedServers
- * so later calls are stable.
+ * Repo-gated linters serve any file whose tree carries their config marker
+ * (or an `enabled` override), even when the session started in a different
+ * directory. Detect on first touch and cache in detectedServers so later
+ * calls are stable.
  */
 function appendGatedLinters(state: EngineState, filePath: string, base: DetectedServer[]): DetectedServer[] {
   let result = base;

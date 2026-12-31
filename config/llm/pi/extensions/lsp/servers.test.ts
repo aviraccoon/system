@@ -2,9 +2,12 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { detectLanguageId, hasRootMarkers } from "./client";
+import { getServersForFile } from "./client-mgmt";
 import type { DetectedServer } from "./servers";
 import {
   configForTsFlavor,
+  detectServers,
   findGatedLintersForFile,
   findServerByExtension,
   getTsServerMemory,
@@ -13,6 +16,7 @@ import {
   serverDisplayName,
   serversForFile,
 } from "./servers";
+import { createState } from "./state";
 
 describe("KNOWN_SERVERS", () => {
   test("has typescript-language-server", () => {
@@ -90,6 +94,61 @@ describe("KNOWN_SERVERS", () => {
     expect(b.rootMarkers).toContain("biome.json");
     expect(b.rootMarkers).toContain("biome.jsonc");
     expect(b.allowLazy).toBe(false);
+  });
+
+  test("ungated servers precede gated linters for a shared extension", () => {
+    const detected = [
+      { name: "fallow", config: KNOWN_SERVERS.fallow, resolvedCommand: "/usr/bin/fallow-lsp" } as const,
+      { name: "css", config: KNOWN_SERVERS.css, resolvedCommand: "/usr/bin/css" } as const,
+    ];
+    expect(serversForFile("a.css", detected).map((s) => s.name)).toEqual(["css", "fallow"]);
+  });
+
+  test("has fallow, repo-gated via fallow-lsp and never lazy-starts", () => {
+    const f = KNOWN_SERVERS.fallow;
+    expect(f).toBeDefined();
+    expect(f.command).toBe("fallow-lsp");
+    expect(f.displayName).toBe("fallow");
+    expect(f.args).toEqual([]);
+    const detected = [{ name: "fallow", config: f, resolvedCommand: "/usr/bin/fallow-lsp" }];
+    expect(f.fileTypes.length).toBeGreaterThan(0);
+    for (const ext of f.fileTypes) {
+      expect(serversForFile(`file${ext}`, detected).map((s) => s.name)).toContain("fallow");
+      expect(detectLanguageId(`file${ext}`)).not.toBe("plaintext");
+    }
+    for (const marker of ["fallow.toml", ".fallow.toml", ".fallowrc.json", ".fallowrc.jsonc", "fallow.config.*"]) {
+      expect(f.rootMarkers).toContain(marker);
+    }
+    expect(f.allowLazy).toBe(false);
+    expect(f.initOptions).toBeUndefined();
+  });
+
+  test("fallow root markers match plain and glob config files", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-fallow-markers-"));
+    try {
+      for (const marker of KNOWN_SERVERS.fallow.rootMarkers.flat()) {
+        const sample = marker.endsWith("*") ? `${marker.slice(0, -1)}ts` : marker;
+        for (const entry of fs.readdirSync(tmp)) fs.rmSync(path.join(tmp, entry), { recursive: true, force: true });
+        fs.writeFileSync(path.join(tmp, "unrelated.ts"), "");
+        expect(hasRootMarkers(tmp, KNOWN_SERVERS.fallow.rootMarkers)).toBe(false);
+        fs.writeFileSync(path.join(tmp, sample), "");
+        expect(hasRootMarkers(tmp, KNOWN_SERVERS.fallow.rootMarkers)).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("leading-star root markers match a suffix", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-star-markers-"));
+    try {
+      fs.writeFileSync(path.join(tmp, "unrelated.ts"), "");
+      expect(hasRootMarkers(tmp, ["*.csproj"])).toBe(false);
+      fs.writeFileSync(path.join(tmp, "app.csproj"), "");
+      expect(hasRootMarkers(tmp, ["*.csproj"])).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
@@ -179,6 +238,69 @@ describe("findServerByExtension", () => {
   test("returns null for unknown extensions", () => {
     const result = findServerByExtension("data.csv", "/tmp");
     expect(result).toBeNull();
+  });
+
+  test("prefers an ungated server over a gated linter for lazy detection", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-lazy-order-"));
+    const oldPath = process.env.PATH;
+    try {
+      const bin = path.join(tmp, "bin");
+      const project = path.join(tmp, "project");
+      fs.mkdirSync(bin);
+      fs.mkdirSync(project);
+      for (const name of ["vscode-css-language-server", "fallow-lsp"]) {
+        fs.writeFileSync(path.join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+      }
+      fs.writeFileSync(path.join(project, "fallow.toml"), "");
+      const file = path.join(project, "a.css");
+      fs.writeFileSync(file, "");
+      process.env.PATH = `${bin}:${oldPath ?? ""}`;
+      expect(findServerByExtension(file, project)?.name).toBe("css");
+    } finally {
+      process.env.PATH = oldPath;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("server ordering across detection paths", () => {
+  test("detectServers orders ungated before gated", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-detect-order-"));
+    const oldPath = process.env.PATH;
+    try {
+      const bin = path.join(tmp, "bin");
+      const project = path.join(tmp, "project");
+      fs.mkdirSync(bin);
+      fs.mkdirSync(path.join(project, ".git"), { recursive: true });
+      for (const name of ["vscode-css-language-server", "fallow-lsp"]) {
+        fs.writeFileSync(path.join(bin, name), "#!/bin/sh\n", { mode: 0o755 });
+      }
+      fs.writeFileSync(path.join(project, "fallow.toml"), "");
+      process.env.PATH = `${bin}:${oldPath ?? ""}`;
+      const names = detectServers(project).map((s) => s.name);
+      expect(names.filter((name) => name === "css" || name === "fallow")).toEqual(["css", "fallow"]);
+    } finally {
+      process.env.PATH = oldPath;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("path overrides keep ungated servers before gated linters", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "lsp-override-order-"));
+    try {
+      fs.mkdirSync(path.join(tmp, ".lsp"));
+      fs.writeFileSync(path.join(tmp, ".lsp", "config.json"), JSON.stringify({ paths: { "**/*.sass": "css" } }));
+      const state = createState({ notify: () => {}, setStatus: () => {} });
+      state.currentCwd = tmp;
+      state.detectedServers = [
+        { name: "fallow", config: KNOWN_SERVERS.fallow, resolvedCommand: "/usr/bin/fallow-lsp" },
+        { name: "css", config: KNOWN_SERVERS.css, resolvedCommand: "/usr/bin/css" },
+      ];
+      const names = getServersForFile(state, path.join(tmp, "a.sass")).map((s) => s.name);
+      expect(names).toEqual(["css", "fallow"]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 

@@ -538,10 +538,21 @@ export function detectLanguageId(filePath: string): string {
   const map: Record<string, string> = {
     ".ts": "typescript",
     ".tsx": "typescriptreact",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".gts": "typescript",
     ".js": "javascript",
     ".jsx": "javascriptreact",
     ".mjs": "javascript",
     ".cjs": "javascript",
+    ".gjs": "javascript",
+    ".vue": "vue",
+    ".svelte": "svelte",
+    ".astro": "astro",
+    ".mdx": "mdx",
+    ".graphql": "graphql",
+    ".gql": "graphql",
+    ".sass": "sass",
     ".rs": "rust",
     ".go": "go",
     ".mod": "gomod",
@@ -641,11 +652,12 @@ export async function loadLspSettings(cwd: string, serverName: string): Promise<
 export function hasRootMarkers(cwd: string, markers: RootMarker[]): boolean {
   for (const marker of markers.flat()) {
     if (marker.includes("*")) {
-      // Simple glob: check if any file matches
       try {
         const dir = fs.readdirSync(cwd);
-        const pattern = marker.replace("*", "");
-        if (dir.some((f) => f.endsWith(pattern))) return true;
+        const star = marker.indexOf("*");
+        const prefix = marker.slice(0, star);
+        const suffix = marker.slice(star + 1);
+        if (dir.some((f) => f.startsWith(prefix) && f.endsWith(suffix))) return true;
       } catch {}
     } else if (fs.existsSync(path.join(cwd, marker))) {
       return true;

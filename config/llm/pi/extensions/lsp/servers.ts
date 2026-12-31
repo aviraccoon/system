@@ -68,6 +68,37 @@ export const KNOWN_SERVERS: Record<string, ServerConfig> = {
     allowLazy: false,
   },
 
+  fallow: {
+    command: "fallow-lsp",
+    displayName: "fallow",
+    args: [],
+    fileTypes: [
+      ".js",
+      ".jsx",
+      ".mjs",
+      ".cjs",
+      ".ts",
+      ".tsx",
+      ".mts",
+      ".cts",
+      ".vue",
+      ".svelte",
+      ".astro",
+      ".mdx",
+      ".html",
+      ".css",
+      ".scss",
+      ".sass",
+      ".less",
+      ".graphql",
+      ".gql",
+      ".gjs",
+      ".gts",
+    ],
+    rootMarkers: ["fallow.toml", ".fallow.toml", ".fallowrc.json", ".fallowrc.jsonc", "fallow.config.*"],
+    allowLazy: false,
+  },
+
   "rust-analyzer": {
     command: "rust-analyzer",
     args: [],
@@ -357,6 +388,11 @@ function isServerWanted(name: string, cwd: string, hasMarker: boolean): boolean 
   return hasMarker;
 }
 
+/** Non-gated servers first, so single-server actions pick code-intel over a linter. */
+export function ungatedFirst<T extends { config: ServerConfig }>(servers: T[]): T[] {
+  return [...servers].sort((a, b) => Number(a.config.allowLazy === false) - Number(b.config.allowLazy === false));
+}
+
 /**
  * Detect which LSP servers are available for a given directory.
  * Checks root markers first, then verifies the binary exists.
@@ -375,7 +411,7 @@ export function detectServers(cwd: string): DetectedServer[] {
     detected.push({ name, config, resolvedCommand: resolved });
   }
 
-  return detected;
+  return ungatedFirst(detected);
 }
 
 /**
@@ -384,7 +420,9 @@ export function detectServers(cwd: string): DetectedServer[] {
 export function serversForFile(filePath: string, detected: DetectedServer[]): DetectedServer[] {
   const ext = path.extname(filePath).toLowerCase();
   const base = path.basename(filePath);
-  return detected.filter((s) => s.config.fileTypes.includes(ext) || (ext === "" && s.config.fileTypes.includes(base)));
+  return ungatedFirst(
+    detected.filter((s) => s.config.fileTypes.includes(ext) || (ext === "" && s.config.fileTypes.includes(base))),
+  );
 }
 
 /**
@@ -397,7 +435,9 @@ export function findServerByExtension(filePath: string, cwd: string): DetectedSe
   const base = path.basename(filePath);
   const { enabled, disabled } = readServerOverrides(cwd);
 
-  for (const [name, config] of Object.entries(KNOWN_SERVERS)) {
+  for (const { name, config } of ungatedFirst(
+    Object.entries(KNOWN_SERVERS).map(([name, config]) => ({ name, config })),
+  )) {
     const matches = config.fileTypes.includes(ext) || (ext === "" && config.fileTypes.includes(base));
     if (!matches) continue;
     if (disabled.has(name)) continue;

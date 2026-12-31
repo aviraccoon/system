@@ -24,7 +24,7 @@ Language Server Protocol integration for pi. Gives the agent IDE-like code intel
 
 Auto-detects common language servers from project markers (TypeScript, Rust, Go, Python, Nix, Swift, Lua, Bash, YAML, TOML, Markdown, C/C++, Zig, and more). The server binary must be on PATH. The full list with file types and root markers lives in `servers.ts` (`KNOWN_SERVERS`).
 
-Linters that speak LSP (oxlint, biome) are registered as servers but repo-gated: they only start when the project ships their config marker (`.oxlintrc.json` / `oxlint.config.ts` / `biome.json` etc.), and never lazy-start on touch. For a repo without the config that still wants one, force it via `.lsp/servers.json` `{ "enabled": ["oxlint"] }`.
+Linters that speak LSP (oxlint, biome, fallow) are registered as servers but repo-gated: they only start when the project ships their config marker (`.oxlintrc.json` / `oxlint.config.ts` / `biome.json` / `fallow.toml` etc.), and never lazy-start on touch. For a repo without the config that still wants one, force it via `.lsp/servers.json` `{ "enabled": ["oxlint"] }`.
 
 ## Commands
 
@@ -232,7 +232,7 @@ Deep-merged into the server's `initializationOptions`. Reserved keys: `_comment`
 { "disabled": ["golangci-lint"] }
 ```
 
-A linter runs only where its root marker is present by default. `enabled` forces it without the marker; `disabled` suppresses it. Priority: `disabled` > `enabled` > marker. LSP-based linters (oxlint, biome) use `.lsp/servers.json` instead.
+A linter runs only where its root marker is present by default. `enabled` forces it without the marker; `disabled` suppresses it. Priority: `disabled` > `enabled` > marker. LSP-based linters (oxlint, biome, fallow) use `.lsp/servers.json` instead.
 
 ### `.lsp/servers.json` — disable servers
 

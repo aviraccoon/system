@@ -2,13 +2,40 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createClient, type Diagnostic, diagnosticsFromPullReport, findProjectRoot, type RootMarker } from "./client";
+import {
+  createClient,
+  type Diagnostic,
+  detectLanguageId,
+  diagnosticsFromPullReport,
+  findProjectRoot,
+  type RootMarker,
+} from "./client";
 import { rootForServer } from "./client-mgmt";
 import type { DetectedServer } from "./servers";
 import type { EngineState } from "./state";
 
 /** The typescript server's tiers: a project file first, a package manifest second. */
 const TIERS: RootMarker[] = [["tsconfig.json", "jsconfig.json"], "package.json"];
+
+describe("detectLanguageId", () => {
+  test("maps fallow-supported extensions", () => {
+    expect(detectLanguageId("a.mts")).toBe("typescript");
+    expect(detectLanguageId("a.cts")).toBe("typescript");
+    expect(detectLanguageId("a.gts")).toBe("typescript");
+    expect(detectLanguageId("a.gjs")).toBe("javascript");
+    expect(detectLanguageId("a.vue")).toBe("vue");
+    expect(detectLanguageId("a.svelte")).toBe("svelte");
+    expect(detectLanguageId("a.astro")).toBe("astro");
+    expect(detectLanguageId("a.mdx")).toBe("mdx");
+    expect(detectLanguageId("a.graphql")).toBe("graphql");
+    expect(detectLanguageId("a.gql")).toBe("graphql");
+    expect(detectLanguageId("a.sass")).toBe("sass");
+    expect(detectLanguageId("a.html")).toBe("html");
+    expect(detectLanguageId("a.css")).toBe("css");
+    expect(detectLanguageId("a.scss")).toBe("scss");
+    expect(detectLanguageId("a.less")).toBe("less");
+  });
+});
 
 describe("findProjectRoot", () => {
   test("finds root with Cargo.toml marker", () => {

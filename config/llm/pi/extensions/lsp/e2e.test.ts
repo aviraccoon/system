@@ -442,6 +442,24 @@ d("e2e", () => {
     60_000,
   );
 
+  test.skipIf(!hasBinary("fallow-lsp"))(
+    "fallow: push diagnostics on open",
+    async () => {
+      const root = mkFixture("fallow", {
+        "fallow.toml": 'entry = ["b.ts"]\n',
+        "a.ts":
+          "export function unusedFn(x: number): number { return x + 1; }\nexport function usedFn(): number { return 1; }\n",
+        "b.ts": 'import { usedFn } from "./a";\nexport const y = usedFn();\n',
+      });
+      const client = await startServer("fallow", root);
+      const file = path.join(root, "a.ts");
+      await syncFile(client, file);
+      const diags = await waitForDiagnostics(client, file, 1, 20_000);
+      expect(diags.some((d) => d.code === "unused-export" && d.message.includes("unusedFn"))).toBe(true);
+    },
+    60_000,
+  );
+
   test.skipIf(!hasBinary("taplo"))(
     "taplo: toml document symbols",
     () =>
