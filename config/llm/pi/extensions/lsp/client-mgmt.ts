@@ -21,6 +21,7 @@ import {
   translateLocationUri,
   translateWorkspaceEdit,
   uriToFile,
+  type WorkspaceEdit,
 } from "./client";
 import {
   type ContainerTarget,
@@ -45,6 +46,19 @@ import {
 import { clientKey, type EngineState, TARGET_NULL_TTL_MS } from "./state";
 import { updateStatusData, updateStatusDataThrottled } from "./status";
 
+function serversForFileWithLazy(state: EngineState, abs: string): DetectedServer[] {
+  let servers = getServersForFile(state, abs);
+  if (servers.length === 0) {
+    const lazyFound = findServerByExtension(abs, state.currentCwd);
+    if (lazyFound && !state.detectedServers.some((s) => s.name === lazyFound.name)) {
+      state.detectedServers.push(lazyFound);
+      updateStatusData(state);
+    }
+    servers = getServersForFile(state, abs);
+  }
+  return servers;
+}
+
 /**
  * Find servers that handle a file — pre-detected first, then a lazy
  * detect-by-extension if none — and start the first one that comes up.
@@ -57,29 +71,53 @@ export async function getClientForFile(
 ): Promise<{ client: LspClient; server: DetectedServer } | null> {
   const abs = path.resolve(filePath);
 
-  // Find servers that handle this file's extension — pre-detected first, then a
-  // lazy detect-by-extension if none.
-  let servers = getServersForFile(state, abs);
-  if (servers.length === 0) {
-    const lazyFound = findServerByExtension(abs, state.currentCwd);
-    if (lazyFound && !state.detectedServers.some((s) => s.name === lazyFound.name)) {
-      state.detectedServers.push(lazyFound);
-      updateStatusData(state);
-    }
-    servers = getServersForFile(state, abs);
-    if (servers.length === 0) return null;
-  }
-
   // For each candidate server, resolve the root from the file's markers
   // (`rootForServer`). Rooting at currentCwd is wrong when the server root is a
   // subproject inside (or outside) cwd, e.g. a frontend under a repo root that owns the
   // devcontainer but has no package.json at its own root. The per-server walk-up
   // handles inside-cwd, outside-cwd, and multi-root uniformly.
-  for (const server of servers) {
+  for (const server of serversForFileWithLazy(state, abs)) {
     const client = await getClientAt(state, server.name, rootForServer(state, server, abs));
     if (client) return { client, server };
   }
   return null;
+}
+
+/** Sync an edit to the owner and every live client with the file open. */
+export async function syncOpenClients(state: EngineState, owner: LspClient, filePath: string): Promise<void> {
+  const hostUri = fileToUri(filePath);
+  for (const c of state.clients.values()) {
+    if (c.dead) continue;
+    if (c === owner || c.openFiles.has(hostUri)) await syncFile(c, filePath);
+  }
+}
+
+/** Apply an inbound server edit and record the files it wrote. */
+export async function applyInboundEdit(
+  state: EngineState,
+  owner: LspClient,
+  root: string,
+  edit: WorkspaceEdit,
+): Promise<boolean> {
+  const { applied } = await applyWorkspaceEdit(translateWorkspaceEdit(edit, owner.pathMap), root, async (editPath) => {
+    await syncOpenClients(state, owner, editPath);
+  });
+  state.lastServerAppliedPaths = applied.map((r) => r.path);
+  return applied.length > 0;
+}
+
+/** Start (or reuse) every server that handles a file. */
+export async function getClientsForFile(
+  state: EngineState,
+  filePath: string,
+): Promise<Array<{ client: LspClient; server: DetectedServer }>> {
+  const abs = path.resolve(filePath);
+  const result: Array<{ client: LspClient; server: DetectedServer }> = [];
+  for (const server of serversForFileWithLazy(state, abs)) {
+    const client = await getClientAt(state, server.name, rootForServer(state, server, abs));
+    if (client) result.push({ client, server });
+  }
+  return result;
 }
 
 /** Start (or reuse) the client for a server at a root. Returns null on
@@ -138,13 +176,7 @@ export async function getClientAt(state: EngineState, serverName: string, root: 
       // Command-only actions (move-to-file et al.) have the server push the edit
       // back via inbound workspace/applyEdit; apply it and record what landed so
       // codeActionApply can report it (the executeCommand result itself is void).
-      onApplyEdit: async (edit) => {
-        const { applied } = await applyWorkspaceEdit(translateWorkspaceEdit(edit, client.pathMap), root, (editPath) => {
-          syncFile(client, editPath);
-        });
-        state.lastServerAppliedPaths = applied.map((r) => r.path);
-        return applied.length > 0;
-      },
+      onApplyEdit: (edit) => applyInboundEdit(state, client, root, edit),
       // tls follows applyEdit with an inbound `_typescript.rename` refresh: rename
       // the symbol at the given location to itself (a no-op on content) so the
       // server's rename pipeline settles.

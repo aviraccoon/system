@@ -7,12 +7,16 @@ import {
   type Diagnostic,
   detectLanguageId,
   diagnosticsFromPullReport,
+  fileToUri,
   findProjectRoot,
+  type LspClient,
   type RootMarker,
+  syncFile,
 } from "./client";
-import { rootForServer } from "./client-mgmt";
+import { getClientAt, rootForServer } from "./client-mgmt";
 import type { DetectedServer } from "./servers";
 import type { EngineState } from "./state";
+import { createState } from "./state";
 
 /** The typescript server's tiers: a project file first, a package manifest second. */
 const TIERS: RootMarker[] = [["tsconfig.json", "jsconfig.json"], "package.json"];
@@ -433,6 +437,94 @@ process.stdin.on("data", (chunk) => {
     expect(error?.message).toContain("LSP client shut down");
     expect(client.dead).toBe(true);
     client.proc.kill();
+  });
+
+  test("inbound workspace/applyEdit syncs another open client through getClientAt", async () => {
+    const dir = makeDir();
+    const file = path.join(dir, "a.ts");
+    fs.writeFileSync(file, "export const foo = 1;\n");
+    const binDir = path.join(dir, "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    const uri = fileToUri(file);
+    const script = `
+let buffer = "";
+let sent = false;
+function send(msg) {
+  const body = JSON.stringify(msg);
+  process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\\r\\n\\r\\n" + body);
+}
+process.stdin.on("data", (chunk) => {
+  buffer += chunk.toString("utf8");
+  while (true) {
+    const headerEnd = buffer.indexOf("\\r\\n\\r\\n");
+    if (headerEnd === -1) break;
+    const match = /Content-Length:\\s*(\\d+)/i.exec(buffer.slice(0, headerEnd));
+    if (!match) break;
+    const length = Number(match[1]);
+    const start = headerEnd + 4;
+    if (Buffer.byteLength(buffer.slice(start), "utf8") < length) break;
+    const body = buffer.slice(start, start + length);
+    buffer = buffer.slice(start + length);
+    const msg = JSON.parse(body);
+    if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: {} } });
+    else if (msg.method === "textDocument/didOpen" && !sent) {
+      sent = true;
+      send({
+        jsonrpc: "2.0",
+        id: 77,
+        method: "workspace/applyEdit",
+        params: {
+          edit: {
+            changes: {
+              ${JSON.stringify(uri)}: [
+                { range: { start: { line: 0, character: 13 }, end: { line: 0, character: 16 } }, newText: "bar" },
+              ],
+            },
+          },
+        },
+      });
+    } else if (msg.method === "shutdown") send({ jsonrpc: "2.0", id: msg.id, result: null });
+    else if (msg.method === "exit") process.exit(0);
+  }
+});
+`;
+    const bin = path.join(binDir, "fake-lsp");
+    fs.writeFileSync(bin, `#!/usr/bin/env node\n${script}\n`);
+    fs.chmodSync(bin, 0o755);
+    fs.mkdirSync(path.join(dir, ".lsp"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".lsp", "fallow.json"), JSON.stringify({ _command: bin, _args: [] }));
+
+    const state = createState({ notify: () => {}, setStatus: () => {} });
+    state.currentCwd = dir;
+    const notifies: Array<{ method: string; params: unknown }> = [];
+    const other = {
+      name: "ts",
+      capabilities: {},
+      pathMap: null,
+      dead: false,
+      openFiles: new Map([[uri, 1]]),
+      diagnostics: new Map(),
+      notify: (method: string, params?: unknown) => {
+        notifies.push({ method, params });
+      },
+      request: async () => null,
+      shutdown: async () => {},
+    } as unknown as LspClient;
+    state.clients.set("ts::fake", other);
+
+    const owner = await getClientAt(state, "fallow", dir);
+    if (!owner) throw new Error("getClientAt returned null");
+    try {
+      await syncFile(owner, file);
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline && !fs.readFileSync(file, "utf-8").includes("bar")) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(fs.readFileSync(file, "utf-8")).toContain("export const bar = 1;");
+      expect(notifies.some((n) => n.method === "textDocument/didChange")).toBe(true);
+    } finally {
+      await owner.shutdown();
+    }
   });
 
   test("post-startup process exit marks the client dead and rejects pending requests", async () => {

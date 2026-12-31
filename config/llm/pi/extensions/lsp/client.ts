@@ -470,7 +470,7 @@ export function uriToFile(uri: string): string {
 }
 
 /** Build the URI to SEND to the server for a host file path (container-translated when mapped). */
-export function serverUriFor(client: LspClient, filePath: string): string {
+export function serverUriFor(client: Pick<LspClient, "pathMap">, filePath: string): string {
   return fileToUri(pathToServer(filePath, client.pathMap));
 }
 

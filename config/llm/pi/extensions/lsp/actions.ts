@@ -21,10 +21,12 @@ import {
   fileToUri,
   type Hover,
   incomingCalls,
+  type Location,
   LSP_REQUEST_TIMEOUT_MS,
   type LspClient,
   openFile,
   outgoingCalls,
+  type Position,
   prepareCallHierarchy,
   type SymbolInformation,
   serverUriFor,
@@ -34,7 +36,7 @@ import {
   uriToFile,
   type WorkspaceEdit,
 } from "./client";
-import { getClientAt, getClientForFile, restartAllClients } from "./client-mgmt";
+import { getClientAt, getClientForFile, getClientsForFile, restartAllClients } from "./client-mgmt";
 import { getDiagnosticsForFile } from "./diagnostics";
 import {
   applyWorkspaceEdit,
@@ -47,9 +49,23 @@ import {
   readLocationContext,
   resolveSymbolPosition,
 } from "./format";
-import { serverDisplayName } from "./servers";
+import { type DetectedServer, serverDisplayName } from "./servers";
 import { type EngineState, type LspActionParams, parseClientKey } from "./state";
 import { statusReport, updateStatusData } from "./status";
+
+class ServerError extends Error {
+  constructor(
+    readonly server: DetectedServer,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+  }
+}
+
+function isUnsupportedMethodError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /-32601|method not found|not supported|not implemented/i.test(msg);
+}
 
 /** Run one `lsp` tool action and return its text response. */
 export async function runAction(state: EngineState, params: LspActionParams, cwd: string): Promise<string> {
@@ -140,34 +156,29 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
     return `Error: file not found: ${file}`;
   }
 
-  const pair = await getClientForFile(state, abs);
-  if (!pair) {
+  const pairs = await getClientsForFile(state, abs);
+  if (pairs.length === 0) {
     return `No language server available for ${file}`;
   }
 
-  const { client, server } = pair;
-
   try {
-    await openFile(client, abs);
+    for (const { client } of pairs) await openFile(client, abs);
 
-    // Requests must carry the server's view of the path (container-translated
-    // when mapped); host paths are for display and host-keyed maps only.
-    const uri = serverUriFor(client, abs);
-
-    // Fetch document symbols for semantic position resolution.
-    // The server is already parsing the file from openFile, so this is fast.
-    // Not all servers support documentSymbol, so gracefully handle failures.
     let docSymbols: DocumentSymbol[] | undefined;
-    if (symbol && client.capabilities.documentSymbolProvider) {
-      try {
-        const raw = (await client.request("textDocument/documentSymbol", {
-          textDocument: { uri },
-        })) as (DocumentSymbol | SymbolInformation)[] | null;
-        if (raw && raw.length > 0 && "selectionRange" in raw[0]) {
-          docSymbols = raw as DocumentSymbol[];
+    if (symbol) {
+      for (const { client } of pairs) {
+        if (!client.capabilities.documentSymbolProvider) continue;
+        try {
+          const raw = (await client.request("textDocument/documentSymbol", {
+            textDocument: { uri: serverUriFor(client, abs) },
+          })) as (DocumentSymbol | SymbolInformation)[] | null;
+          if (raw && raw.length > 0 && "selectionRange" in raw[0]) {
+            docSymbols = raw as DocumentSymbol[];
+            break;
+          }
+        } catch {
+          // Non-fatal: try the next server / textual resolution
         }
-      } catch {
-        // Non-fatal: fall back to textual resolution
       }
     }
 
@@ -207,11 +218,7 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
       }
 
       case "definition": {
-        const raw = await client.request("textDocument/definition", {
-          textDocument: { uri },
-          position,
-        });
-        const locs = normalizeLocations(raw, client.pathMap);
+        const locs = await collectLocations(pairs, abs, position, "textDocument/definition", "definitionProvider");
         if (locs.length === 0) {
           const ctx = readLocationContext(abs, displayLine, 2).join("\n");
           return `No definition found${posInfo}. Context around line ${displayLine}:\n${ctx}`;
@@ -221,11 +228,13 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
       }
 
       case "type_definition": {
-        const raw = await client.request("textDocument/typeDefinition", {
-          textDocument: { uri },
+        const locs = await collectLocations(
+          pairs,
+          abs,
           position,
-        });
-        const locs = normalizeLocations(raw, client.pathMap);
+          "textDocument/typeDefinition",
+          "typeDefinitionProvider",
+        );
         if (locs.length === 0) {
           const ctx = readLocationContext(abs, displayLine, 2).join("\n");
           return `No type definition found${posInfo}. Context around line ${displayLine}:\n${ctx}`;
@@ -235,11 +244,13 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
       }
 
       case "implementation": {
-        const raw = await client.request("textDocument/implementation", {
-          textDocument: { uri },
+        const locs = await collectLocations(
+          pairs,
+          abs,
           position,
-        });
-        const locs = normalizeLocations(raw, client.pathMap);
+          "textDocument/implementation",
+          "implementationProvider",
+        );
         if (locs.length === 0) {
           const ctx = readLocationContext(abs, displayLine, 2).join("\n");
           return `No implementation found${posInfo}. Context around line ${displayLine}:\n${ctx}`;
@@ -249,12 +260,9 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
       }
 
       case "references": {
-        const raw = await client.request("textDocument/references", {
-          textDocument: { uri },
-          position,
+        const locs = await collectLocations(pairs, abs, position, "textDocument/references", "referencesProvider", {
           context: { includeDeclaration: true },
         });
-        const locs = normalizeLocations(raw, client.pathMap);
         if (locs.length === 0) {
           const ctx = readLocationContext(abs, displayLine, 2).join("\n");
           return `No references found${posInfo}. Context around line ${displayLine}:\n${ctx}`;
@@ -273,50 +281,72 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
 
       case "incoming":
       case "outgoing": {
-        // Who calls this / what does this call (call hierarchy).
-        const items = await prepareCallHierarchy(client, uri, position);
-        if (items.length === 0) {
-          return `No callable definition found${posInfo}. Context around line ${displayLine}:\n${readLocationContext(abs, displayLine, 2).join("\n")}`;
+        const MAX_HIERARCHY_RESULTS = 30;
+        const nodes: Array<{ hostFile: string; line0: number; name: string }> = [];
+        let firstError: unknown;
+        let prepareAnswered = false;
+        let callsAnswered = false;
+        let sawItem = false;
+        for (const { client, server } of pairs) {
+          try {
+            const items = await prepareCallHierarchy(client, serverUriFor(client, abs), position);
+            prepareAnswered = true;
+            if (items.length === 0) continue;
+            sawItem = true;
+            const item = items.find((i) => i.name === (symbol ?? items[0].name)) ?? items[0];
+            const calls = action === "incoming" ? await incomingCalls(client, item) : await outgoingCalls(client, item);
+            callsAnswered = true;
+            const incoming = action === "incoming";
+            const mapped = incoming
+              ? (calls as CallHierarchyIncomingCall[]).map((c) => ({
+                  item: c.from,
+                  line0: (c.fromRanges[0] ?? c.from.selectionRange).start.line,
+                }))
+              : (calls as CallHierarchyOutgoingCall[]).map((c) => ({
+                  item: c.to,
+                  line0: c.to.selectionRange.start.line,
+                }));
+            for (const { item: sym, line0 } of mapped) {
+              nodes.push({ hostFile: uriToFile(translateLocationUri(sym.uri, client.pathMap)), line0, name: sym.name });
+            }
+          } catch (err) {
+            if (!isUnsupportedMethodError(err)) firstError ??= new ServerError(server, err);
+          }
         }
-        const item = items.find((i) => i.name === (symbol ?? items[0].name)) ?? items[0];
-        const calls = action === "incoming" ? await incomingCalls(client, item) : await outgoingCalls(client, item);
-        if (calls.length === 0) {
+        if (nodes.length === 0) {
+          if ((sawItem && !callsAnswered) || (!sawItem && !prepareAnswered)) {
+            if (firstError !== undefined) throw firstError;
+          }
+          if (!sawItem) {
+            return `No callable definition found${posInfo}. Context around line ${displayLine}:\n${readLocationContext(abs, displayLine, 2).join("\n")}`;
+          }
           return action === "incoming" ? `No callers found${posInfo}` : `No outgoing calls found${posInfo}`;
         }
-        // Caller items' `selectionRange` is the caller's own declaration;
-        // for module-level call sites that's the file top. Use fromRanges
-        // (the precise call-site coordinates) when present, so the line
-        // shown is where the call actually happens.
-        const MAX_HIERARCHY_RESULTS = 30;
-        const nodes =
-          action === "incoming"
-            ? (calls as CallHierarchyIncomingCall[]).map((c) => ({
-                item: c.from,
-                line0: (c.fromRanges[0] ?? c.from.selectionRange).start.line,
-              }))
-            : (calls as CallHierarchyOutgoingCall[]).map((c) => ({
-                item: c.to,
-                line0: c.to.selectionRange.start.line,
-              }));
-        const lines = nodes.slice(0, MAX_HIERARCHY_RESULTS).map(({ item, line0 }) => {
-          const hostFile = uriToFile(translateLocationUri(item.uri, client.pathMap));
-          return `  ${formatCallerLocation(hostFile, line0, cwd)} — ${item.name}`;
+        const seen = new Set<string>();
+        const unique = nodes.filter(({ hostFile, line0, name }) => {
+          const key = `${hostFile}:${line0}:${name}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
         });
-        if (nodes.length > MAX_HIERARCHY_RESULTS) lines.push(`  ... ${nodes.length - MAX_HIERARCHY_RESULTS} more`);
+        const lines = unique.slice(0, MAX_HIERARCHY_RESULTS).map(({ hostFile, line0, name }) => {
+          return `  ${formatCallerLocation(hostFile, line0, cwd)} — ${name}`;
+        });
+        if (unique.length > MAX_HIERARCHY_RESULTS) {
+          lines.push(`  ... ${unique.length - MAX_HIERARCHY_RESULTS} more`);
+        }
         const verb = action === "incoming" ? "callers" : "calls";
-        return `Found ${calls.length} ${verb}${posInfo}:\n${lines.join("\n")}`;
+        return `Found ${unique.length} ${verb}${posInfo}:\n${lines.join("\n")}`;
       }
 
       case "hover": {
-        const raw = (await client.request("textDocument/hover", {
-          textDocument: { uri },
-          position,
-        })) as Hover | null;
-        if (!raw?.contents) {
+        const blocks = await collectHovers(pairs, abs, position);
+        if (blocks.length === 0) {
           const ctx = readLocationContext(abs, displayLine, 2).join("\n");
           return `No hover information${posInfo}. Context around line ${displayLine}:\n${ctx}`;
         }
-        const hoverText = extractHoverText(raw.contents);
+        const hoverText =
+          blocks.length === 1 ? blocks[0].text : blocks.map((b) => `[${b.server}]\n${b.text}`).join("\n\n");
         if (line !== undefined && displayLine !== line) {
           return `${posInfo}\n${hoverText}`;
         }
@@ -324,51 +354,68 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
       }
 
       case "symbols": {
-        let raw: (DocumentSymbol | SymbolInformation)[] | null;
-        try {
-          raw = (await client.request("textDocument/documentSymbol", {
-            textDocument: { uri },
-          })) as (DocumentSymbol | SymbolInformation)[] | null;
-        } catch (err) {
-          // Cold-server timeout: the server is still analyzing this file
-          // (most common right after session start, before any edits warmed
-          // it). Mark it cold for the auto-diagnostics path and tell the
-          // agent to retry immediately — the analysis started by this call
-          // continues in the background, so the next call usually succeeds.
-          const msg = err instanceof Error ? err.message : String(err);
-          if (msg.includes("timed out")) {
-            state.coldServers.set(server.name, Date.now());
-            return `${serverDisplayName(server.name)} is still indexing ${path.relative(cwd, abs)} (timed out after ${
-              LSP_REQUEST_TIMEOUT_MS / 1000
-            }s). The file analysis continues in the background — try again immediately, or use read with offset/limit in the meantime.`;
+        const symbolClients = pairs.filter(({ client }) => client.capabilities.documentSymbolProvider);
+        let timeoutMessage: string | null = null;
+        let answered = false;
+        let firstError: unknown;
+        for (const { client, server: symbolServer } of symbolClients) {
+          try {
+            const raw = (await client.request("textDocument/documentSymbol", {
+              textDocument: { uri: serverUriFor(client, abs) },
+            })) as (DocumentSymbol | SymbolInformation)[] | null;
+            answered = true;
+            if (!raw || raw.length === 0) continue;
+            state.coldServers.delete(symbolServer.name);
+            const relPath = path.relative(cwd, abs);
+            if ("selectionRange" in raw[0]) {
+              const lines = (raw as DocumentSymbol[]).flatMap((s) => formatDocumentSymbol(s));
+              return `Symbols in ${relPath}:\n${lines.join("\n")}`;
+            }
+            const lines = (raw as SymbolInformation[]).map((s) => formatSymbolInformation(s, cwd));
+            return `Symbols in ${relPath}:\n${lines.join("\n")}`;
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes("timed out")) {
+              state.coldServers.set(symbolServer.name, Date.now());
+              timeoutMessage = `${serverDisplayName(symbolServer.name)} is still indexing ${path.relative(cwd, abs)} (timed out after ${
+                LSP_REQUEST_TIMEOUT_MS / 1000
+              }s). The file analysis continues in the background — try again immediately, or use read with offset/limit in the meantime.`;
+              continue;
+            }
+            firstError ??= new ServerError(symbolServer, err);
           }
-          throw err;
         }
-
-        if (!raw || raw.length === 0) return "No symbols found";
-        // A successful symbols call means the server is warm for this file.
-        state.coldServers.delete(server.name);
-
-        const relPath = path.relative(cwd, abs);
-        if ("selectionRange" in raw[0]) {
-          const lines = (raw as DocumentSymbol[]).flatMap((s) => formatDocumentSymbol(s));
-          return `Symbols in ${relPath}:\n${lines.join("\n")}`;
-        } else {
-          const lines = (raw as SymbolInformation[]).map((s) => formatSymbolInformation(s, cwd));
-          return `Symbols in ${relPath}:\n${lines.join("\n")}`;
-        }
+        if (timeoutMessage) return timeoutMessage;
+        if (!answered && firstError !== undefined) throw firstError;
+        return "No symbols found";
       }
 
       case "rename": {
         if (!new_name) return "Error: new_name parameter required for rename";
 
-        const raw = (await client.request("textDocument/rename", {
-          textDocument: { uri },
-          position,
-          newName: new_name,
-        })) as WorkspaceEdit | null;
+        const renameClients = pairs.filter(({ client }) => client.capabilities.renameProvider);
+        let chosen: { client: LspClient; raw: WorkspaceEdit } | null = null;
+        let answered = false;
+        let firstError: unknown;
+        for (const { client, server } of renameClients) {
+          try {
+            const raw = (await client.request("textDocument/rename", {
+              textDocument: { uri: serverUriFor(client, abs) },
+              position,
+              newName: new_name,
+            })) as WorkspaceEdit | null;
+            answered = true;
+            if (raw && ((raw.changes && Object.keys(raw.changes).length > 0) || raw.documentChanges?.length)) {
+              chosen = { client, raw };
+              break;
+            }
+          } catch (err) {
+            firstError ??= new ServerError(server, err);
+          }
+        }
 
-        if (!raw || ((!raw.changes || Object.keys(raw.changes).length === 0) && !raw.documentChanges?.length)) {
+        if (!chosen) {
+          if (!answered && firstError !== undefined) throw firstError;
           const context = readLocationContext(abs, displayLine, 3).join("\n");
           // If the symbol resolved (semantically or textually) but the
           // server returned no edits, the most common cause is a server
@@ -391,10 +438,10 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
         // each file back to the server so subsequent renames use fresh
         // positions instead of corrupting the file.
         const { applied, unsupported } = await applyWorkspaceEdit(
-          translateWorkspaceEdit(raw, client.pathMap),
+          translateWorkspaceEdit(chosen.raw, chosen.client.pathMap),
           cwd,
-          (editPath) => {
-            syncFile(client, editPath);
+          async (editPath) => {
+            for (const { client } of pairs) await syncFile(client, editPath);
           },
         );
 
@@ -406,27 +453,24 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
       }
 
       case "codeAction": {
-        // Query available code actions at the cursor position. Use the
-        // RESOLVED symbol position (the identifier, not line-start) —
-        // servers like tsserver only offer declaration refactors
-        // (e.g. move-to-file) when the cursor is on the declaration name.
-        const raw = await requestCodeActions(client, uri, abs, {
+        const owned = await collectCodeActions(pairs, abs, {
           start: { line: resolved.line, character: resolved.character },
           end: { line: resolved.line, character: resolved.character },
         });
 
-        if (!raw || raw.length === 0) return "No code actions available at this position";
+        if (owned.length === 0) return "No code actions available at this position";
 
-        // Show available actions with context lines around cursor
         const context = readLocationContext(abs, displayLine, 5).join("\n");
+        const multi = new Set(owned.map((entry) => entry.server.name)).size > 1;
 
-        const lines: string[] = [`Available code actions (${raw.length}):`];
-        for (let i = 0; i < raw.length; i++) {
-          const a = raw[i];
+        const lines: string[] = [`Available code actions (${owned.length}):`];
+        for (let i = 0; i < owned.length; i++) {
+          const a = owned[i].action;
           const preferred = a.isPreferred ? " [preferred]" : "";
           const disabled = a.disabled ? ` (disabled: ${a.disabled.reason})` : "";
           const kind = a.kind ? ` [${a.kind}]` : "";
-          lines.push(`  [${i}]${kind} ${a.title}${preferred}${disabled}`);
+          const serverTag = multi ? ` (${serverDisplayName(owned[i].server.name)})` : "";
+          lines.push(`  [${i}]${kind} ${a.title}${preferred}${disabled}${serverTag}`);
         }
         lines.push("");
         lines.push(`Context around line ${displayLine}:`);
@@ -445,41 +489,37 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
           return "Error: index or name parameter required. Use 'codeAction' first to see available actions.";
         }
 
-        // Query available code actions (same resolved-name position as
-        // the listing above, so declaration refactors surface).
-        const raw = await requestCodeActions(client, uri, abs, {
+        const owned = await collectCodeActions(pairs, abs, {
           start: { line: resolved.line, character: resolved.character },
           end: { line: resolved.line, character: resolved.character },
         });
 
-        if (!raw || raw.length === 0) return "No code actions available at this position";
+        if (owned.length === 0) return "No code actions available at this position";
 
-        // Select by name (substring, case-insensitive) when given — index
-        // ordering can shift between queries — else by index.
-        let selected: CodeAction;
+        let selectedEntry: { client: LspClient; server: DetectedServer; action: CodeAction };
         if (name) {
           const q = name.toLowerCase();
-          const found = raw.find((a) => a.title.toLowerCase().includes(q));
+          const found = owned.find((entry) => entry.action.title.toLowerCase().includes(q));
           if (!found) {
-            return `No code action matching "${name}". Available: ${raw.map((a) => `"${a.title}"`).join(", ")}`;
+            return `No code action matching "${name}". Available: ${owned.map((entry) => `"${entry.action.title}"`).join(", ")}`;
           }
-          selected = found;
+          selectedEntry = found;
         } else {
-          if (idx === undefined || idx >= raw.length) {
-            return `Invalid index ${idx}. Available actions: 0-${raw.length - 1}`;
+          if (idx === undefined || idx >= owned.length) {
+            return `Invalid index ${idx}. Available actions: 0-${owned.length - 1}`;
           }
-          selected = raw[idx];
+          selectedEntry = owned[idx];
         }
+        const { client: actionClient, action: selected } = selectedEntry;
 
         if (selected.disabled) {
           return `Code action "${selected.title}" is disabled: ${selected.disabled.reason}`;
         }
 
-        // Resolve the code action to get the edit (servers defer edit for bandwidth)
         let resolvedAction: CodeAction = selected;
         if (!selected.edit && selected.data) {
           try {
-            resolvedAction = (await client.request("codeAction/resolve", {
+            resolvedAction = (await actionClient.request("codeAction/resolve", {
               ...selected,
             })) as CodeAction;
           } catch {
@@ -488,13 +528,19 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
         }
 
         const apply = async (edit: WorkspaceEdit): Promise<string> => {
-          const { applied, unsupported } = await applyWorkspaceEdit(
-            translateWorkspaceEdit(edit, client.pathMap),
-            cwd,
-            (editPath) => {
-              syncFile(client, editPath);
-            },
-          );
+          let result: Awaited<ReturnType<typeof applyWorkspaceEdit>>;
+          try {
+            result = await applyWorkspaceEdit(
+              translateWorkspaceEdit(edit, actionClient.pathMap),
+              cwd,
+              async (editPath) => {
+                for (const { client } of pairs) await syncFile(client, editPath);
+              },
+            );
+          } catch (err) {
+            throw new ServerError(selectedEntry.server, err);
+          }
+          const { applied, unsupported } = result;
           const appliedLines = applied.map((r) => `  ${r.path}: ${r.count} edit(s)`);
           if (unsupported.length > 0) {
             appliedLines.push(`  (skipped unsupported resource ops: ${unsupported.join(", ")})`);
@@ -502,23 +548,21 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
           return appliedLines.join("\n");
         };
 
-        // Declarative edit → apply it directly.
         if (resolvedAction.edit) {
           return `Applied "${selected.title}":\n${await apply(resolvedAction.edit)}`;
         }
 
-        // Command-only action (e.g. Move to a new file): execute the command
-        // and apply the WorkspaceEdit it returns. The action's own arguments
-        // carry the position/range. Two outcomes: the server returns the edit
-        // as the result, OR (typescript-language-server) the server pushes it
-        // back via inbound workspace/applyEdit and the result is void — those
-        // applied paths are recorded on lastServerApplied.
         if (resolvedAction.command) {
           state.lastServerAppliedPaths = null;
-          const result = (await client.request("workspace/executeCommand", {
-            command: resolvedAction.command.command,
-            arguments: resolvedAction.command.arguments ?? [],
-          })) as WorkspaceEdit | null;
+          let result: WorkspaceEdit | null;
+          try {
+            result = (await actionClient.request("workspace/executeCommand", {
+              command: resolvedAction.command.command,
+              arguments: resolvedAction.command.arguments ?? [],
+            })) as WorkspaceEdit | null;
+          } catch (err) {
+            throw new ServerError(selectedEntry.server, err);
+          }
           const serverApplied = state.lastServerAppliedPaths as string[] | null;
           if (serverApplied && serverApplied.length > 0) {
             return `Executed "${selected.title}" (${resolvedAction.command.command}):\n${serverApplied
@@ -541,6 +585,7 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
         return `Unknown action: ${action}`;
     }
   } catch (err) {
+    const server = err instanceof ServerError ? err.server : pairs[0].server;
     // The client prepends "LSP error: " to JSON-RPC error rejections; strip
     // it here so we don't get the doubled "LSP error (server): LSP error: …".
     const raw = err instanceof Error ? err.message : String(err);
@@ -568,7 +613,7 @@ export async function runAction(state: EngineState, params: LspActionParams, cwd
  * the standard kinds since tsgo returns none without `only`.
  */
 async function requestCodeActions(
-  client: LspClient,
+  client: Pick<LspClient, "diagnostics" | "request">,
   uri: string,
   hostFile: string,
   range: { start: { line: number; character: number }; end: { line: number; character: number } },
@@ -584,4 +629,121 @@ async function requestCodeActions(
   const raw = await query();
   if (raw && raw.length > 0) return raw;
   return query(["quickfix", "refactor", "source"]);
+}
+
+export interface QueryClient {
+  capabilities: LspClient["capabilities"];
+  pathMap: LspClient["pathMap"];
+  request: LspClient["request"];
+  diagnostics: LspClient["diagnostics"];
+}
+
+export type ClientPair<C extends QueryClient = QueryClient> = {
+  client: C;
+  server: DetectedServer;
+};
+
+export type LocationCapability =
+  | "definitionProvider"
+  | "typeDefinitionProvider"
+  | "implementationProvider"
+  | "referencesProvider";
+
+function dedupeLocations(locations: Location[]): Location[] {
+  const seen = new Set<string>();
+  return locations.filter((loc) => {
+    const key = `${loc.uri}:${loc.range.start.line}:${loc.range.start.character}:${loc.range.end.line}:${loc.range.end.character}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+export async function collectLocations<C extends QueryClient>(
+  pairs: Array<ClientPair<C>>,
+  abs: string,
+  position: Position,
+  method:
+    | "textDocument/definition"
+    | "textDocument/typeDefinition"
+    | "textDocument/implementation"
+    | "textDocument/references",
+  capability: LocationCapability,
+  extra: Record<string, unknown> = {},
+): Promise<Location[]> {
+  const locations: Location[] = [];
+  let answered = false;
+  let firstError: unknown;
+  for (const { client, server } of pairs) {
+    if (!client.capabilities[capability]) continue;
+    try {
+      const raw = await client.request(method, {
+        textDocument: { uri: serverUriFor(client, abs) },
+        position,
+        ...extra,
+      });
+      answered = true;
+      locations.push(...normalizeLocations(raw, client.pathMap));
+    } catch (err) {
+      firstError ??= new ServerError(server, err);
+    }
+  }
+  if (!answered && firstError !== undefined) throw firstError;
+  return dedupeLocations(locations);
+}
+
+export async function collectHovers<C extends QueryClient>(
+  pairs: Array<ClientPair<C>>,
+  abs: string,
+  position: Position,
+): Promise<Array<{ server: string; text: string }>> {
+  const hoverClients = pairs.filter(({ client }) => client.capabilities.hoverProvider);
+  const blocks: Array<{ server: string; text: string }> = [];
+  let answered = false;
+  let firstError: unknown;
+  for (const { client, server } of hoverClients) {
+    try {
+      const raw = (await client.request("textDocument/hover", {
+        textDocument: { uri: serverUriFor(client, abs) },
+        position,
+      })) as Hover | null;
+      answered = true;
+      if (raw?.contents) {
+        const text = extractHoverText(raw.contents);
+        if (text) blocks.push({ server: serverDisplayName(server.name), text });
+      }
+    } catch (err) {
+      firstError ??= new ServerError(server, err);
+    }
+  }
+  if (!answered && firstError !== undefined) throw firstError;
+  return blocks;
+}
+
+export interface OwnedCodeAction<C extends QueryClient = QueryClient> {
+  client: C;
+  server: DetectedServer;
+  action: CodeAction;
+}
+
+export async function collectCodeActions<C extends QueryClient>(
+  pairs: Array<ClientPair<C>>,
+  abs: string,
+  range: { start: Position; end: Position },
+): Promise<Array<OwnedCodeAction<C>>> {
+  const owned: Array<OwnedCodeAction<C>> = [];
+  let answered = false;
+  let firstError: unknown;
+  for (const { client, server } of pairs) {
+    if (!client.capabilities.codeActionProvider) continue;
+    try {
+      const actions = await requestCodeActions(client, serverUriFor(client, abs), abs, range);
+      answered = true;
+      for (const action of actions) owned.push({ client, server, action });
+    } catch (err) {
+      firstError ??= new ServerError(server, err);
+    }
+  }
+  if (!answered && firstError !== undefined) throw firstError;
+  return owned;
 }

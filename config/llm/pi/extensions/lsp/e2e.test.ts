@@ -762,6 +762,32 @@ d("e2e", () => {
     90_000,
   );
 
+  test.skipIf(!hasBinary("typescript-language-server") || !hasBinary("fallow-lsp"))(
+    "engine: codeAction merges fallow quickfix with TS actions",
+    async () => {
+      const fixture = mkFixture("engine-fallow-codeaction", {
+        "package.json": "{}",
+        "fallow.toml": 'entry = ["b.ts"]\n',
+        "a.ts": "export function unusedFn(): number { return 1; }\nexport function usedFn(): number { return 2; }\n",
+        "b.ts": 'import { usedFn } from "./a";\nexport const y = usedFn();\n',
+      });
+      const { state } = startEngineSession(fixture);
+      const diags = await runAction(state, { action: "diagnostics", file: "a.ts" }, fixture);
+      expect(diags).toContain("unused-export");
+      const listed = await runAction(state, { action: "codeAction", file: "a.ts", line: 1 }, fixture);
+      expect(listed).toContain("Remove unused export");
+      expect(listed).toContain(" (fallow)");
+      const applied = await runAction(
+        state,
+        { action: "codeActionApply", file: "a.ts", line: 1, name: "Remove unused export" },
+        fixture,
+      );
+      expect(applied).toContain("Applied");
+      expect(fs.readFileSync(path.join(fixture, "a.ts"), "utf-8")).not.toContain("export function unusedFn");
+    },
+    90_000,
+  );
+
   test.skipIf(!hasBinary("typescript-language-server"))(
     "engine: rename updates the file and its call site",
     async () => {

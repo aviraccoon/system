@@ -529,7 +529,7 @@ async function applyTextEdits(
   editUri: string,
   edits: TextEdit[],
   cwd: string,
-  onFileWritten: (absolutePath: string) => void,
+  onFileWritten: (absolutePath: string) => void | Promise<void>,
 ): Promise<{ path: string; count: number }> {
   const editPath = uriToFile(editUri);
   const relPath = path.relative(cwd, editPath);
@@ -559,7 +559,7 @@ async function applyTextEdits(
   }
 
   await fs.promises.writeFile(editPath, lines.join("\n"));
-  onFileWritten(editPath);
+  await onFileWritten(editPath);
   return { path: relPath, count: edits.length };
 }
 
@@ -591,7 +591,7 @@ async function applyTextEdits(
 export async function applyWorkspaceEdit(
   edit: WorkspaceEdit,
   cwd: string,
-  onFileWritten: (absolutePath: string) => void,
+  onFileWritten: (absolutePath: string) => void | Promise<void>,
 ): Promise<{ applied: Array<{ path: string; count: number }>; unsupported: string[] }> {
   const applied: Array<{ path: string; count: number }> = [];
   const unsupported: string[] = [];
