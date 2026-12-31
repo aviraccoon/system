@@ -45,6 +45,7 @@ ignoreDependencies = [
 ignoreBinaries = [
   "agent-browser",
   "claude",
+  "fallow",
   "harvest",
   "ioreg",
   "ip",

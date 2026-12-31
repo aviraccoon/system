@@ -6,6 +6,9 @@
 # Load from .env file (copy .env.example to .env)
 _.file = ".env"
 
+[tools]
+"aqua:fallow-rs/fallow" = { version = "4.1.0", postinstall = "fallow setup type-aware setup --yes" }
+
 [tasks.nix-switch]
 description = "Build & activate this host's profile"
 depends = ["fmt", "fast-switch"]
@@ -61,8 +64,15 @@ set -euo pipefail
 # web-search-core is a symlink to the MCP providers; --parallel would run its tests twice.
 echo "==> tsc --noEmit"
 tsc --noEmit
-echo "==> bun test --parallel ${1:-.}"
-bun test --parallel --path-ignore-patterns="config/llm/pi/extensions/web-search-core/**" "${1:-.}"
+if [[ -n "${1:-}" && "$1" != "." ]]; then
+  echo "==> bun test --parallel $1"
+  bun test --parallel --path-ignore-patterns="config/llm/pi/extensions/web-search-core/**" "$1"
+else
+  rm -rf coverage
+  echo "==> bun test --parallel . (coverage)"
+  bun test --parallel --path-ignore-patterns="config/llm/pi/extensions/web-search-core/**" --coverage --coverage-reporter=lcov .
+  bun scripts/fallow-coverage.ts
+fi
 """
 
 [tasks.deps-check]
