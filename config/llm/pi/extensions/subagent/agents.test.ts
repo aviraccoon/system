@@ -613,12 +613,13 @@ describe("deployed @rules directives", () => {
     }
   });
 
-  test("the reviewer keeps all five fragments", () => {
+  test("the reviewer keeps all six fragments", () => {
     expect(directives(join(agentDir, "reviewer.md"))).toEqual([
       "rules/prose.md",
       "rules/comments.md",
       "rules/private-content.md",
       "rules/tests.md",
+      "rules/mutation.md",
       "rules/message.md",
     ]);
   });

@@ -7,7 +7,7 @@
 _.file = ".env"
 
 [tools]
-"aqua:fallow-rs/fallow" = { version = "4.1.0", postinstall = "fallow setup type-aware setup --yes" }
+"aqua:fallow-rs/fallow" = { version = "4.1.0", postinstall = "fallow setup type-aware setup --yes && fallow similar-code setup --local --yes" }
 
 [tasks.nix-switch]
 description = "Build & activate this host's profile"

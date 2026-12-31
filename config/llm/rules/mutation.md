@@ -1,0 +1,3 @@
+Mutation tests run the suite against injected code changes, so any test that can reach live state under some mutant is a hazard. Make dependencies explicit: tested functions take required deps or an injected adapter, with live implementations (filesystem, processes, network, keychain, config paths) constructed only at the entry point. No live defaults (`deps ?? realImpl`): a mutant calls the real implementation. Keep tests on temp paths and fake credentials; no detached processes in test-reachable code.
+
+Run mutation testing under a sandbox: temp `HOME` and config/secret env, restricted `PATH`, no network and no writes outside temp and the repo. Do not rely on the tool to skip risky mutants; the sandbox is the boundary.

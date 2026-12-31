@@ -135,6 +135,7 @@ Suggest improvements to AGENTS.md, AGENTS.local.md, or global `instructions.md` 
 ## Tests
 
 @rules/tests.md
+@rules/mutation.md
 
 ## Version Control
 
